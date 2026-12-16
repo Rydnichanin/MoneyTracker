@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shutil
 from pathlib import Path
+from startup_assets import prepare_startup_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "_site"
@@ -131,6 +132,7 @@ def main() -> None:
         if src.exists():
             shutil.copy2(src, OUT / name)
 
+    prepare_startup_shell(OUT)
     print(f"Built {OUT} with {script_no} extracted inline scripts and {len(css_chunks)} CSS sources.")
 
 

@@ -1,5 +1,6 @@
 // Temporary startup profiler. Remove after diagnosis.
 (() => {
+  if (!new URLSearchParams(location.search).has('profileStartup')) return;
   const started = performance.now();
   const marks = {};
   const panel = document.createElement('div');

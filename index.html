@@ -428,7 +428,7 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+    import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc, where, getDocsFromServer, waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInWithCredential, signOut, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     const app = initializeApp({
@@ -448,7 +448,7 @@
     // облегчённый кэш в localStorage — см. loadCachedDataInstant/cacheTxToLocal ниже.
     const db = getFirestore(app);
     window.fbDB = db;
-    window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc };
+    window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc, where, getDocsFromServer, waitForPendingWrites };
     window._fbDataArrived = false;
 
     const auth = getAuth(app);
@@ -519,11 +519,14 @@
         requestAnimationFrame(() => {
           window.dispatchEvent(new Event("fbReady"));
           // Загружаем адреса и настройки параллельно для ускорения старта
-          Promise.all([
-            window.loadCustomAddressesFromFirebase ? window.loadCustomAddressesFromFirebase() : Promise.resolve(),
-            window.loadUserDataFromFirebase ? window.loadUserDataFromFirebase() : Promise.resolve(),
-            window.loadRecurringBillsFromFirebase ? window.loadRecurringBillsFromFirebase() : Promise.resolve()
-          ]).catch(e => console.warn('Параллельная загрузка настроек:', e.message));
+          setTimeout(() => {
+            if (window.fbUser?.uid !== user.uid) return;
+            Promise.all([
+              window.loadCustomAddressesFromFirebase?.(),
+              window.loadUserDataFromFirebase?.(),
+              window.loadRecurringBillsFromFirebase?.()
+            ]).catch(e => console.warn('Параллельная загрузка настроек:', e.message));
+          }, 350);
         });
       }
     }
@@ -690,6 +693,7 @@
 
     window.fbSignOut = async () => {
       window.allTx = [];
+      window.queueMoneyTrackerDelivery = null;
       window.fbUser = null;
       window.appStarted = false;
       window.resetApp && window.resetApp();
@@ -1141,6 +1145,7 @@
             🔍 Фильтр / Все записи
           </button>
         </div>
+        <div id="txSyncState" role="status" aria-live="polite" style="padding:0 14px;color:#888;font-size:12px;" hidden></div>
         <div id="list" style="padding:0 14px 14px;"><div class="muted">Нет записей</div></div>
       </div>
     </div>
@@ -2290,11 +2295,24 @@
   function cacheSettingsToLocal() {
     try { localStorage.setItem(userCacheKey(CACHE_SETTINGS_KEY), JSON.stringify({ DEFAULTS, ACCOUNTS })); } catch(e) {}
   }
-  function cacheTxToLocal(entries = allTx) {
-    try { localStorage.setItem(userCacheKey(CACHE_TX_KEY), JSON.stringify(entries.slice(0, CACHE_TX_LIMIT))); } catch(e) {}
+  function cacheTxToLocal(entries = allTx, clearDays = []) {
+    try {
+      const key = userCacheKey(CACHE_TX_KEY);
+      const previous = JSON.parse(localStorage.getItem(key) || '[]');
+      const days = new Set([...clearDays, ...entries.map(t => t.date)]);
+      const recent = Array.isArray(previous) ? previous.filter(t => !days.has(t.date)) : [];
+      const merged = new Map([...recent, ...entries].map(tx => [tx.id, tx]));
+      const rows = [...merged.values()].sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')) || Number(b.createdAt||0)-Number(a.createdAt||0));
+      localStorage.setItem(key, JSON.stringify(rows.slice(0, CACHE_TX_LIMIT)));
+    } catch(e) {}
   }
   function loadCachedDataInstant(uid = '') {
     if (!uid) return false;
+    if (localCacheUserId !== uid) {
+      allTx = []; window.allTx = allTx;
+      DEFAULTS = { income: [], expense: [] }; window.DEFAULTS = DEFAULTS;
+      ACCOUNTS = []; window.ACCOUNTS = ACCOUNTS;
+    }
     localCacheUserId = uid;
     let loaded = false;
     try {
@@ -2308,19 +2326,10 @@
     } catch(e) { console.warn('Кэш настроек повреждён:', e.message); }
     try {
       const t = JSON.parse(localStorage.getItem(userCacheKey(CACHE_TX_KEY)) || 'null');
-      if (Array.isArray(t)) { allTx = t; window.allTx = allTx; loaded = true; }
+      if (Array.isArray(t)) { allTx = t.filter(tx => tx && !tx._pending); window.allTx = allTx; loaded = true; }
     } catch(e) { console.warn('Кэш транзакций повреждён:', e.message); }
     return loaded;
   }
-  // МГНОВЕННЫЙ ХОЛОДНЫЙ СТАРТ: загружаем кэш последнего пользователя ДО сети
-  try {
-    const _earlyUid = localStorage.getItem('cached_last_uid') || '';
-    if (_earlyUid) {
-      loadCachedDataInstant(_earlyUid);
-      startupCachedTx = allTx.slice();
-    }
-  } catch(e) {}
-
   let appInitialized = false; window.appInitialized = false;
   function tryInitApp() {
     if (appInitialized) return;
@@ -2362,12 +2371,28 @@
     return errors;
   };
 
+  function sameActiveDelivery(a, b) {
+    if (!a || a.id === b.id || a.isDeleted || a.deletedAt || a.type !== 'income' ||
+        a.categoryName !== 'Доставка' || a.date !== b.date) return false;
+    const normal = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (normal(a.subcategory) !== normal(b.subcategory) || normal(a.comment) !== normal(b.comment)) return false;
+    // An address alone is not enough: a courier can visit it twice in one shift.
+    return normal(a.waTime) === normal(b.waTime);
+  }
+
   function initApp() {
     const { fbDB, fbMethods } = window;
     const uid = window.fbUser.uid;
     // Кэш читается только после получения UID, чтобы не смешивать записи разных аккаунтов.
     try { loadCachedDataInstant(uid); } catch(e) { console.warn('Локальный кэш недоступен:', e.message); }
     startupCachedTx = allTx.slice();
+    const syncState = document.getElementById('txSyncState');
+    const showTxSync = (text = '') => {
+      if (window.fbUser?.uid !== uid || !syncState) return;
+      syncState.textContent = text;
+      syncState.hidden = !text;
+    };
+    showTxSync(startupCachedTx.length ? 'Последние сохранённые данные · сверяю с Firebase…' : 'Запрашиваю данные из Firebase…');
     const userDoc = fbMethods.doc(fbDB, "users", uid);
     const txRef = fbMethods.collection(fbDB, "users", uid, "transactions");
     const setRef = fbMethods.collection(fbDB, "users", uid, "settings");
@@ -2394,6 +2419,7 @@
       const off = now.getTimezoneOffset() * 60000;
       return new Date(now - off).toISOString().split('T')[0];
     };
+    window.moneyTrackerWorkDate = getToday;
     const setToday = () => { document.getElementById("date").value = getToday(); };
     setToday();
     document.getElementById("transferDate").value = getToday();
@@ -2764,34 +2790,123 @@
       safeRender();
     }
     const persistPendingTx = () => {
-      try { localStorage.setItem(PENDING_TX_KEY, JSON.stringify(pendingTx.map(({ id, _pending, ...data }) => ({ id, data })))); } catch(e) {}
+      localStorage.setItem(PENDING_TX_KEY, JSON.stringify(pendingTx.map(({ id, _pending, ...data }) => ({ id, data }))));
     };
     const settlePendingTx = (id, data) => {
       pendingTx = pendingTx.filter(p => p.id !== id);
+      if (window.fbUser?.uid !== uid) return;
       window.pendingTx = pendingTx;
-      allTx = allTx.map(tx => tx.id === id ? data : tx);
+      if (data) {
+        allTx = allTx.map(tx => tx.id === id ? { ...data, id } : tx);
+      } else {
+        allTx = allTx.filter(tx => tx.id !== id);
+      }
       window.allTx = allTx;
-      persistPendingTx();
+      try { persistPendingTx(); } catch(e) { console.warn('Локальная очередь недоступна:', e.message); }
+      // Persist removal even when this was the last visible row for the date.
+      if (!data) {
+        try {
+          const key = userCacheKey(CACHE_TX_KEY);
+          const cache = JSON.parse(localStorage.getItem(key) || '[]');
+          if (Array.isArray(cache)) localStorage.setItem(key, JSON.stringify(cache.filter(tx => tx.id !== id)));
+        } catch (_) {}
+      }
       cacheTxToLocal();
       safeRender();
     };
+    const isWA = tx => tx.source === 'whatsapp-copy' || tx.source === 'android-notification';
     const inFlightTx = new Set();
+    window.cancelQueuedDelivery = (id) => {
+      if (window.fbUser?.uid !== uid || !pendingTx.some(p => p.id === id && isWA(p))) return false;
+      if (inFlightTx.has(id)) return 'syncing';
+      settlePendingTx(id, null);
+      return true;
+    };
+    let syncingWA = false;
+    const savePending = (entry) => {
+      const { id, _pending, ...data } = entry;
+      return fbMethods.setDoc(fbMethods.doc(txRef, id), data).then(() => settlePendingTx(id, data));
+    };
     const syncPendingTx = () => {
-      for (const entry of [...pendingTx]) {
+      if (window.fbUser?.uid !== uid) return;
+      for (const entry of pendingTx.filter(t => !isWA(t))) {
         if (inFlightTx.has(entry.id)) continue;
         inFlightTx.add(entry.id);
-        const { id, _pending, ...data } = entry;
-        fbMethods.setDoc(fbMethods.doc(txRef, id), data).then(() => {
-          settlePendingTx(id, data);
-        }).catch(err => {
-          console.warn('Запись ожидает синхронизации с Firebase:', err.message);
-        }).finally(() => inFlightTx.delete(id));
+        savePending(entry).catch(err => console.warn('Запись ожидает синхронизации:', err.message))
+          .finally(() => inFlightTx.delete(entry.id));
       }
+      syncPendingWA();
+    };
+    async function syncPendingWA() {
+      if (syncingWA || !pendingTx.some(isWA) || navigator.onLine === false || window.fbUser?.uid !== uid) return;
+      syncingWA = true;
+      try {
+        await fbMethods.waitForPendingWrites(fbDB);
+        const byDay = new Map();
+        for (const entry of [...pendingTx].filter(isWA)) {
+          if (window.fbUser?.uid !== uid) return;
+          if (!pendingTx.some(p => p.id === entry.id)) continue;
+          if (!byDay.has(entry.date)) {
+            const fresh = await fbMethods.getDocsFromServer(fbMethods.query(txRef, fbMethods.where('date', '==', entry.date)));
+            const rows = [];
+            fresh.forEach(d => rows.push({ ...d.data(), id: d.id }));
+            byDay.set(entry.date, rows);
+          }
+          if (window.fbUser?.uid !== uid) return;
+          if (!pendingTx.some(p => p.id === entry.id)) continue;
+          const rows = byDay.get(entry.date);
+          const alreadySaved = rows.find(tx => tx.id === entry.id);
+          if (alreadySaved) {
+            settlePendingTx(entry.id, alreadySaved);
+          } else if (rows.some(tx => sameActiveDelivery(tx, entry))) {
+            settlePendingTx(entry.id, null);
+            window.showToast('Такая доставка уже есть. Повтор не добавлен.', 'warn');
+          } else {
+            inFlightTx.add(entry.id);
+            try { await savePending(entry); rows.push(entry); }
+            finally { inFlightTx.delete(entry.id); }
+          }
+        }
+        if (pendingTx.some(isWA)) setTimeout(syncPendingWA, 0);
+      } catch(err) {
+        console.warn('Доставка ждёт синхронизации:', err.message);
+        if (['permission-denied','unauthenticated','invalid-argument'].includes(err.code)) {
+          window.showToast('Доставка осталась на устройстве. Firebase не подтвердил запись.', 'warn');
+        }
+      } finally { syncingWA = false; }
+    }
+    window.queueMoneyTrackerDelivery = (entries) => {
+      if (window.fbUser?.uid !== uid) throw new Error('Сначала войди в приложение.');
+      const fresh = [];
+      for (const raw of entries) {
+        const data = { ...raw, source: raw.source || 'whatsapp-copy' };
+        const errors = window.validateTx(data);
+        if (errors.length) throw new Error(errors[0]);
+        // Prevent repeated taps on this device; cached confirmed rows may be stale and are checked on the server.
+        if ([...pendingTx, ...fresh].some(tx => sameActiveDelivery(tx, data))) continue;
+        fresh.push({ ...data, id: fbMethods.doc(txRef).id, _pending: true });
+      }
+      pendingTx = [...pendingTx, ...fresh];
+      try { persistPendingTx(); }
+      catch (e) {
+        const newIds = new Set(fresh.map(tx => tx.id));
+        pendingTx = pendingTx.filter(tx => !newIds.has(tx.id));
+        throw new Error('Не удалось сохранить очередь на устройстве.');
+      }
+      window.pendingTx = pendingTx;
+      allTx = [...fresh, ...allTx]; window.allTx = allTx;
+      cacheTxToLocal();
+      safeRender();
+      syncPendingWA();
+      return fresh.length;
     };
     window.addEventListener('online', syncPendingTx);
+    window.addEventListener('focus', syncPendingWA);
+    window.addEventListener('moneytracker-records-changed', syncPendingWA);
 
-    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), (snap) => {
-      window._fbDataArrived = true;
+    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {
+      if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
+      window._fbDataArrived = true; showTxSync();
       try {
         const serverTx = [];
         snap.forEach(d=>serverTx.push({id:d.id,...d.data()}));
@@ -2816,6 +2931,7 @@
       // при проблемах с доступом/сетью, и список навсегда останется на skeleton-заглушке.
       console.error('Ошибка загрузки записей из Firebase:', err);
       window.showToast('⚠️ ' + window.firebaseErrorRu(err), 'error');
+      showTxSync('Не удалось обновить данные. Сохранённые записи остаются на устройстве.');
       const listEl = document.getElementById('list');
       if (listEl && listEl.querySelector('.skeleton-row')) {
         listEl.innerHTML = `<div class="muted" style="padding:10px 0;">
@@ -6525,6 +6641,9 @@
   window.deleteTx = (id) => {
     if (!id) return;
     showConfirm('Переместить запись в удалённые?', async () => {
+      const queued = window.cancelQueuedDelivery?.(id);
+      if (queued === true) { window.showToast('Несинхронизированная доставка удалена с устройства'); return; }
+      if (queued === 'syncing') { window.showToast('Доставка уже сохраняется. Повтори удаление после синхронизации.', 'warn'); return; }
       const now = Date.now();
       const target = (window.allTx || []).find(x => x.id === id);
       if (target) {
@@ -6551,6 +6670,7 @@
           { isDeleted: true, deletedAt: now }
         );
         window.showToast('Запись перемещена в удалённые');
+        window.dispatchEvent(new Event('moneytracker-records-changed'));
       } catch(e) {
         if (target) {
           target.isDeleted = false;
@@ -6560,6 +6680,7 @@
         if (window.renderFuelTracker) window.renderFuelTracker();
         if (window.renderDeletedTx) window.renderDeletedTx();
         window.showToast('Ошибка удаления: ' + (e.message || e), 'error');
+        cacheTxToLocal();
         console.error('deleteTx:', e);
       }
     });
@@ -7217,67 +7338,18 @@
 
   window.saveWA = async () => {
     if (!waEntries.length) return;
-    const btn = document.getElementById('saveWABtn');
-    btn.textContent = '⏳ Проверяю дубли...';
-    btn.disabled = true;
-
-    const { fbDB, fbMethods } = window;
-    const uid = window.fbUser.uid;
-    const txRef = fbMethods.collection(fbDB, 'users', uid, 'transactions');
-    const today = (() => {
-      const now = new Date();
-      if (now.getHours() < 3) now.setDate(now.getDate() - 1);
-      return new Date(now - now.getTimezoneOffset() * 60000).toISOString().split('T')[0];
-    })();
-    const time = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-
     try {
-      // Загружаем уже существующие записи за сегодня
-      const existing = (window.allTx || []).filter(t =>
-        t.date === today && t.type === 'income' && t.categoryName === 'Доставка'
-      );
-      // Ключ для проверки дубля: точка + адрес
-      // Дубль = та же точка + адрес + время сообщения WhatsApp
-      const existingKeys = new Set(existing.map(t =>
-        `${t.subcategory}|${(t.comment||'').trim().toLowerCase()}|${t.waTime||''}`
-      ));
-
-      let saved = 0, skipped = 0;
-      for (const e of waEntries) {
-        const key = `${e.point}|${e.address.trim().toLowerCase()}|${e.msgTime||''}`;
-        if (existingKeys.has(key)) {
-          skipped++;
-          continue;
-        }
-        await fbMethods.addDoc(txRef, {
-          type: 'income',
-          amount: e.amount,
-          categoryName: 'Доставка',
-          subcategory: e.point,
-          account: 'Наличные',
-          date: today,
-          time,
-          comment: e.address,
-          waTime: e.msgTime || '',
-          createdAt: Date.now()
-        });
-        existingKeys.add(key);
-        saved++;
-      }
-
-      let msg = `✅ Записано: ${saved}`;
-      if (skipped > 0) msg += ` | Дублей: ${skipped}`;
-      window.showToast(msg);
-
+      const saved = window.queueMoneyTrackerDelivery(waEntries.map(e => ({
+        type:'income', amount:Number(e.amount), categoryName:'Доставка', subcategory:e.point,
+        account:'Наличные', date:window.moneyTrackerWorkDate(),
+        time:new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),
+        comment:e.address, waTime:e.msgTime || '', createdAt:Date.now()
+      })));
+      window.showToast(saved ? 'Добавлено на телефоне: '+saved+'. Сверяю с Firebase в фоне.' : 'Эта доставка уже ждёт синхронизации.');
       waEntries = [];
       document.getElementById('waInput').value = '';
       document.getElementById('waResult').style.display = 'none';
-    } catch(e) {
-      window.showToast('Ошибка: ' + e.message, 'error');
-    }
-
-    btn.textContent = '✅ Записать всё';
-    btn.disabled = false;
+    } catch(e) { window.showToast(e.message, 'error'); }
   };
 
   // ── АВТОМАТИЧЕСКИЙ ПЕРЕХВАТ УВЕДОМЛЕНИЙ WHATSAPP НА ТЕЛЕФОНЕ ───────────
@@ -7362,40 +7434,19 @@
       const today = new Date(now - now.getTimezoneOffset() * 60000).toISOString().split('T')[0];
       const timeStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
-      // Защита от дублей: проверяем среди сегодняшних записей
-      const isDuplicate = (window.allTx || []).some(t =>
-        t.date === today &&
-        t.categoryName === 'Доставка' &&
-        t.subcategory === point &&
-        String(t.comment || '').trim().toLowerCase() === address.toLowerCase()
-      );
-
-      if (isDuplicate) {
-        console.log('[WA Auto] Заказ уже записан, дубль пропущен:', point, address);
-        return;
-      }
-
-      const txRef = window.fbMethods.collection(window.fbDB, 'users', window.fbUser.uid, 'transactions');
-      await window.fbMethods.addDoc(txRef, {
-        type: 'income',
-        amount: Number(detected.amount),
-        categoryName: 'Доставка',
-        subcategory: point,
-        account: 'Наличные',
-        date: today,
-        time: timeStr,
-        comment: address,
-        waTime: timeStr,
-        createdAt: Date.now(),
-        source: 'android-notification'
-      });
+      const saved = window.queueMoneyTrackerDelivery?.([{
+        type:'income',amount:Number(detected.amount),categoryName:'Доставка',subcategory:point,
+        account:'Наличные',date:today,time:timeStr,comment:address,waTime:timeStr,
+        createdAt:Date.now(),source:'android-notification'
+      }]);
+      if (!saved) return;
 
       // Звук / вибрация
       if ('vibrate' in navigator) {
         try { navigator.vibrate([100, 50, 100]); } catch(e) {}
       }
 
-      window.showToast(`🚚 WhatsApp: [${point}] ${address} (+${detected.amount} ₸) записан!`, 'success');
+      window.showToast(`🚚 WhatsApp: [${point}] ${address} (+${detected.amount} ₸) сохранён на телефоне.`, 'success');
 
       if (window.render) window.render();
     } catch(err) {
@@ -8007,13 +8058,7 @@ window.checkForAppUpdates = async (showPrompt = true, showResultToast = false, f
 
 // Регистрация Service Worker — автоматическое тихое обновление в фоне
 if ('serviceWorker' in navigator) {
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
-    refreshing = true;
-    window.location.reload();
-  });
-
+  // A new worker applies on the next navigation; never reload under an in-progress form.
   window.addEventListener('load', async () => {
     setTimeout(() => window.checkForAppUpdates(true), 1500);
     try {
