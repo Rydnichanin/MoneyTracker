@@ -75,6 +75,10 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => (await caches.match(req)) || fetch(req))());
     return;
   }
+  if (BUILD_REV && /\/js\/vendor\/firebase\/10\.7\.1\/firebase-(?:app|auth|firestore)\.js$/.test(url.pathname)) {
+    event.respondWith(cacheCode(req, CACHE_NAME));
+    return;
+  }
   if (BUILD_REV && /\/(?:ai_parser\.js|js\/[\w.-]+\.js)$/.test(url.pathname)) {
     event.respondWith(cacheCode(req, CACHE_NAME));
   }

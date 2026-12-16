@@ -11,6 +11,7 @@ import re
 import shutil
 from pathlib import Path
 from startup_assets import prepare_startup_shell
+from firebase_assets import prepare_firebase_assets, use_local_firebase
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "_site"
@@ -69,7 +70,7 @@ def main() -> None:
         body = body.replace("'/sw.js'", "'../sw.js'").replace('"/sw.js"', '"../sw.js"')
         body = body.replace("'/manifest.json'", "'../manifest.json'").replace('"/manifest.json"', '"../manifest.json"')
         (OUT / "js").mkdir(exist_ok=True)
-        (OUT / "js" / name).write_text(body.strip() + "\n", encoding="utf-8")
+        (OUT / "js" / name).write_text(use_local_firebase(body, "./").strip() + "\n", encoding="utf-8")
 
         if is_module:
             script_tags.append(f'  <script type="module" src="./js/{name}"></script>')
@@ -117,13 +118,13 @@ def main() -> None:
         )
 
     # The lazy loader requests these modules after the initial screen is ready.
-    for name in ["address-parser.js", "category-rename-panel.js"]:
+    for name in ["address-parser.js", "category-rename-panel.js", "auth-boot.js"]:
         src = ROOT / "js" / name
         if not src.exists():
             raise FileNotFoundError(f"Required lazy-loaded module is missing: {src}")
         shutil.copy2(src, OUT / "js" / name)
 
-    (OUT / "index.html").write_text(index, encoding="utf-8")
+    (OUT / "index.html").write_text(use_local_firebase(index, "./js/"), encoding="utf-8")
 
     # Copy remaining production web assets. migrate.html is deliberately
     # excluded from public Pages because it is an admin/migration utility.
@@ -132,6 +133,9 @@ def main() -> None:
         if src.exists():
             shutil.copy2(src, OUT / name)
 
+    auth = OUT / "auth.html"
+    auth.write_text(use_local_firebase(auth.read_text(encoding="utf-8"), "./js/"), encoding="utf-8")
+    prepare_firebase_assets(OUT)
     prepare_startup_shell(OUT)
     print(f"Built {OUT} with {script_no} extracted inline scripts and {len(css_chunks)} CSS sources.")
 

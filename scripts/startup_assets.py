@@ -16,9 +16,14 @@ def prepare_startup_shell(out: Path) -> None:
     for source in sorted(out.joinpath("js").glob("*.js")) + [out / "style.css", out / "ai_parser.js"]:
         digest.update(source.name.encode())
         digest.update(source.read_bytes())
+    vendor = sorted(out.joinpath("js", "vendor").rglob("*.js"))
+    for source in vendor:
+        digest.update(source.relative_to(out).as_posix().encode())
+        digest.update(source.read_bytes())
     rev = digest.hexdigest()[:14]
     index = re.sub(pattern, lambda m: f'{m["prefix"]}./{m["name"]}?build={rev}{m["end"]}', index)
     manifest = ["./index.html", "./manifest.json", "./icon.png"] + [f"./{name}?build={rev}" for name in entries]
+    manifest.extend("./" + item.relative_to(out).as_posix() for item in vendor)
     worker_path.write_text(worker.replace("const BUILD_REV = '';", f"const BUILD_REV = '{rev}';", 1)
                            .replace('const BUILD_ASSETS = [];', f'const BUILD_ASSETS = {json.dumps(manifest)};', 1), encoding="utf-8")
     index_path.write_text(index, encoding="utf-8")

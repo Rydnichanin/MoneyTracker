@@ -4,6 +4,7 @@ from __future__ import annotations
 import re, shutil
 from pathlib import Path
 from startup_assets import prepare_startup_shell
+from firebase_assets import prepare_firebase_assets, use_local_firebase
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "_site"
 
@@ -180,7 +181,7 @@ def main() -> None:
         attrs=match.group("attrs") or ""; body=match.group("body")
         if re.search(r"\bsrc\s*=",attrs,flags=re.I): continue
         script_no+=1; is_module=bool(re.search(r"\btype\s*=\s*[\"']module[\"']",attrs,flags=re.I))
-        if is_module: body=patch_firebase_module(body)
+        if is_module: body=use_local_firebase(patch_firebase_module(body), "./")
         body=patch_startup(body)
         body=patch_priority_loading(body); name=f"inline-{script_no:02d}.js"
         body=body.replace("'/sw.js'","'../sw.js'").replace('"/sw.js"','"../sw.js"').replace("'/manifest.json'","'../manifest.json'").replace('"/manifest.json"','"../manifest.json"')
@@ -203,11 +204,14 @@ def main() -> None:
     for name in ["auth.html","manifest.json","sw.js","ai_parser.js","icon.png","version.json"]:
         src=ROOT/name
         if src.exists(): shutil.copy2(src,OUT/name)
-    for name in ["address-parser.js", "category-rename-panel.js"]:
+    for name in ["address-parser.js", "category-rename-panel.js", "auth-boot.js"]:
         src=ROOT/"js"/name
         if not src.exists(): raise FileNotFoundError(f"Required lazy-loaded module is missing: {src}")
         shutil.copy2(src,OUT/"js"/name)
-    (OUT/"index.html").write_text(index,encoding="utf-8")
+    (OUT / "index.html").write_text(use_local_firebase(index, "./js/"), encoding="utf-8")
+    auth = OUT / "auth.html"
+    auth.write_text(use_local_firebase(auth.read_text(encoding="utf-8"), "./js/"), encoding="utf-8")
+    prepare_firebase_assets(OUT)
     prepare_startup_shell(OUT)
     validate_priority_artifact()
     print(f"Built {OUT}: {script_no} scripts, Auth-first + today-only startup + on-demand history enabled.")
