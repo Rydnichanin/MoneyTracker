@@ -109,17 +109,32 @@
   }
 
   function findSaved(address, sources) {
-    const raw = cleanForMatch(address);
+    const raw = exactAddressKey(address);
     if (!raw) return null;
     for (const item of sources) {
-      const known = cleanForMatch(item.addr || item.address);
+      const known = exactAddressKey(item.addr || item.address);
       if (!known) continue;
-      if (raw === known || raw.includes(known) || known.includes(raw)) return item;
+      if (raw === known) return item;
     }
     return null;
   }
 
+  // Keep complete numeric identities and explicit entrance suffixes distinct.
+  function structuredAddress(address) {
+    const match = /^([0-9]{1,3})\s*(?:[-–—−,]\s*|\s+)([0-9]{1,3})\s*(?:[-–—−,]\s*|\s+)([0-9]{1,3})\s*(п|пд|под|подъезд|кв\.?)?$/iu.exec(String(address || '').trim());
+    if (!match || match.slice(1,4).some(part => Number(part) < 1)) return null;
+    const suffix = (match[4] || '').toLowerCase();
+    return { key: match.slice(1,4).map(Number).join('-') + (suffix.startsWith('п') ? ':entrance' : ''),
+      type: suffix.startsWith('п') ? 'under' : 'flat' };
+  }
+
+  function exactAddressKey(address) {
+    const value = String(address || '').trim();
+    return structuredAddress(value)?.key || value.toLowerCase().replace(/ё/g,'е').replace(/[–—−]/g,'-').replace(/\s*-\s*/g,'-').replace(/\s+/g,' ');
+  }
+
   function transformAddress(address, saved) {
+    if (saved || structuredAddress(address)) return address;
     const type = saved?.type ? typeFromSaved(saved.type) : detectType(address);
     if (type === 'other') return address;
 
