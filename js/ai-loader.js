@@ -13,7 +13,7 @@
       }
 
       const script = document.createElement('script');
-      script.src = './ai_parser.js?v=3';
+      script.src = './ai_parser.js?v=4';
       script.async = true;
       script.dataset.moneyTrackerAi = '1';
       script.onload = () => resolve();
