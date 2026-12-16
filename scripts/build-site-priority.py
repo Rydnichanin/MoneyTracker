@@ -3,6 +3,7 @@
 from __future__ import annotations
 import re, shutil
 from pathlib import Path
+from startup_assets import prepare_startup_shell
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "_site"
 
@@ -47,7 +48,7 @@ def patch_startup(body: str) -> str:
     return body
 
 def patch_priority_loading(body: str) -> str:
-    marker = '    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), (snap) => {'
+    marker = '    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {'
     start = body.find(marker)
     if start == -1:
         return body
@@ -59,26 +60,16 @@ def patch_priority_loading(body: str) -> str:
     const todayForPriority = getToday();
     const startupLocalTx = [...(startupCachedTx || allTx || [])];
     let todayTx = startupLocalTx.filter(tx => tx.date === todayForPriority);
-    let hasServerTodaySnapshot = false;
+    let activeRangeRequest = 0;
     let currentRangeCache = new Map();
     const cacheKey = (from, to) => `${from || ''}:${to || ''}`;
-    const rebuildToday = () => {
+    const getTodayRows = () => {
       const merged = new Map(todayTx.map(tx => [tx.id, tx]));
       pendingTx.filter(p => p.date === todayForPriority).forEach(tx => merged.set(tx.id, tx));
-      allTx = [...merged.values()]
-        .sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')) || Number(b.createdAt||0)-Number(a.createdAt||0));
-      window.allTx = allTx;
-      currentRangeCache.set(cacheKey(todayForPriority, todayForPriority), allTx.slice());
-      // Persist today's confirmed rows while retaining the recent historical cache.
-      const recentHistory = startupLocalTx.filter(tx => tx.date !== todayForPriority);
-      const cacheRows = [...allTx, ...recentHistory];
-      const cacheById = new Map(cacheRows.map(tx => [tx.id, tx]));
-      cacheTxToLocal([...cacheById.values()].sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')) || Number(b.createdAt||0)-Number(a.createdAt||0)));
-      window.mtStartupProfiler?.stamp('TODAY_RENDER_READY', `records=${allTx.length}`);
-      debouncedRender();
+      return [...merged.values()].sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0));
     };
     const loadDateRange = async (from, to, useCache = true) => {
-      const key = cacheKey(from, to);
+      const key = cacheKey(from, to), request = ++activeRangeRequest;
       if (useCache && currentRangeCache.has(key)) {
         allTx = currentRangeCache.get(key).slice(); window.allTx = allTx; debouncedRender(); return;
       }
@@ -94,25 +85,30 @@ def patch_priority_loading(body: str) -> str:
       const snap = await fbMethods.getDocs(fbMethods.query(txRef, ...constraints));
       window.mtStartupProfiler?.stamp('HISTORY_QUERY_END');
       const requested=[]; snap.forEach(d=>requested.push({id:d.id,...d.data()}));
-      currentRangeCache.set(key, requested.slice()); allTx=requested; window.allTx=allTx; debouncedRender();
+      if (request !== activeRangeRequest || window.fbUser?.uid !== uid) return;
+      const merged = new Map((snap.metadata?.fromCache ? (currentRangeCache.get(key) || cachedRange) : []).map(tx => [tx.id, tx]));
+      requested.forEach(tx => merged.set(tx.id, tx));
+      pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to)).forEach(tx => merged.set(tx.id, tx));
+      allTx = [...merged.values()]; window.allTx = allTx;
+      currentRangeCache.set(key, allTx.slice()); debouncedRender();
     };
     const todayQuery = fbMethods.query(txRef, fbMethods.where("date", "==", todayForPriority), fbMethods.orderBy("date", "desc"));
     window.mtStartupProfiler?.stamp('TODAY_QUERY_START', todayForPriority);
-    fbMethods.onSnapshot(todayQuery, (snap) => {
+    fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
+      if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       const freshToday=[]; snap.forEach(d=>freshToday.push({id:d.id,...d.data()}));
-      // Offline/cache snapshots must not erase the last locally saved view.
-      if (snap.metadata?.fromCache && !hasServerTodaySnapshot) {
-        const merged = new Map(todayTx.map(tx => [tx.id, tx]));
-        freshToday.forEach(tx => merged.set(tx.id, tx));
-        todayTx=[...merged.values()];
-      } else {
-        todayTx=freshToday;
-        if (!snap.metadata?.fromCache) hasServerTodaySnapshot=true;
+      todayTx = freshToday;
+      const todayRows = getTodayRows();
+      cacheTxToLocal(todayRows, [todayForPriority]);
+      currentRangeCache.clear();
+      showTxSync(); window._fbDataArrived = true;
+      window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_RECEIVED', `records=${todayRows.length}`);
+      if (document.getElementById('btn-today')?.classList.contains('active')) {
+        allTx = todayRows; window.allTx = allTx; debouncedRender();
+        if (document.getElementById('historySheet')?.classList.contains('open')) window.runRenderTaskSafely?.('история', renderHistorySheet);
       }
-      window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_RECEIVED', `records=${todayTx.length}`);
-      rebuildToday(); setRange('today');
-      if (document.getElementById('historySheet')?.classList.contains('open')) window.runRenderTaskSafely?.('история', renderHistorySheet);
     }, (error) => {
+      showTxSync('Не удалось обновить данные. Сохранённые записи остаются на устройстве.');
       window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_ERROR', error.message);
       console.error('[Priority] Today data failed to load:', error);
       window.showToast('⚠️ ' + (window.firebaseErrorRu ? window.firebaseErrorRu(error) : 'Firebase не выполнил запрос. Проверьте интернет и попробуйте ещё раз.'), 'error');
@@ -123,9 +119,10 @@ def patch_priority_loading(body: str) -> str:
     new='''      } else { f.value=""; t.value=""; dateRow.style.display='none'; }
       if (mode === 'today') {
         let todayRows;
-        try { todayRows = todayTx; } catch (_) { /* Called before listener initialization. */ }
+        try { activeRangeRequest++; todayRows = getTodayRows(); } catch (_) { /* Called before listener initialization. */ }
         if (!Array.isArray(todayRows)) todayRows = (allTx || []).filter(tx => tx.date === getToday());
-        allTx=todayRows.slice(); window.allTx=allTx; render(); return;
+        allTx=todayRows.slice(); window.allTx=allTx; render();
+        window.mtStartupProfiler?.stamp('TODAY_RENDER_READY', `records=${allTx.length}`); return;
       }
       if (mode === 'yesterday') { const y=f.value; loadDateRange(y,y).then(()=>render()).catch(e=>{console.warn('[Priority] Yesterday load failed:',e.message);render();}); return; }
       if (mode === 'all') { loadDateRange('0000-01-01','9999-12-31',false).then(()=>render()).catch(e=>{console.warn('[Priority] Full history load failed:',e.message);render();}); return; }
@@ -211,6 +208,7 @@ def main() -> None:
         if not src.exists(): raise FileNotFoundError(f"Required lazy-loaded module is missing: {src}")
         shutil.copy2(src,OUT/"js"/name)
     (OUT/"index.html").write_text(index,encoding="utf-8")
+    prepare_startup_shell(OUT)
     validate_priority_artifact()
     print(f"Built {OUT}: {script_no} scripts, Auth-first + today-only startup + on-demand history enabled.")
 if __name__=="__main__": main()
