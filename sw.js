@@ -1,112 +1,81 @@
-// ── Service Worker: кэш статики приложения ──────────────────────
-// Кэшируем оболочку приложения и статику.
-// Firebase/Firestore запросы не кэшируем — это живые данные.
+// A deployed build installs a complete, versioned shell before serving it.
+const BUILD_REV = '';
+const BUILD_ASSETS = [];
+const CACHE_NAME = 'moneytracker-shell-' + (BUILD_REV || 'dev');
+const SDK_CACHE = 'moneytracker-firebase-sdk-10.7.1';
+const scope = self.registration.scope;
+const buildIndex = new URL('./index.html', scope).href;
 
-const CACHE_NAME = 'courier-app-v17';
-const APP_SHELL = [
-  './',
-  './index.html',
-  './manifest.json',
-  './icon.png',
-  './style.css'
-];
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      // Принудительно запрашиваем свежие файлы из сети, минуя любой HTTP-кэш (cache: 'reload')
-      await Promise.all(
-        APP_SHELL.map((url) =>
-          fetch(new Request(url, { cache: 'reload' }))
-            .then((res) => {
-              if (res && res.ok) return cache.put(url, res);
-            })
-            .catch((err) => console.warn('[SW] Ошибка кэширования ресурса:', url, err))
-        )
-      );
-    })
-  );
-  // Активируем сразу в фоне без показа всплывающих баннеров пользователю
-  self.skipWaiting();
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    if (BUILD_REV) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.addAll(BUILD_ASSETS.map(url => new Request(new URL(url, scope), {cache:'reload'})));
+    }
+    await self.skipWaiting();
+  })());
 });
 
-// Получаем команду от приложения на применение обновления
-self.addEventListener('message', (event) => {
-  if (event.data && event.data.action === 'skipWaiting') {
-    self.skipWaiting();
-  }
+self.addEventListener('message', event => {
+  if (event.data?.action === 'skipWaiting') event.waitUntil(self.skipWaiting());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      // Удаляем ВСЕ старые кэши предыдущих версий
-      const names = await caches.keys();
-      await Promise.all(
-        names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))
-      );
-      await self.clients.claim();
-      // Оповещаем все открытые окна о завершении активации обновления
-      const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      for (const client of clientList) {
-        client.postMessage({ action: 'swActivated', version: CACHE_NAME });
-      }
-    })()
-  );
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    // Keep one previous shell for a tab opened before activation.
+    const old = (await caches.keys()).filter(n => n.startsWith('moneytracker-shell-') && n !== CACHE_NAME);
+    await Promise.all(old.slice(0, -1).map(n => caches.delete(n)));
+    await self.clients.claim();
+  })());
 });
 
-// Обработка клика по push-уведомлению (переход в приложение)
-self.addEventListener('notificationclick', (event) => {
+self.addEventListener('notificationclick', event => {
   event.notification.close();
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ('focus' in client) return client.focus();
-      }
-      if (clients.openWindow) return clients.openWindow('./');
-    })
-  );
+  event.waitUntil(clients.matchAll({type:'window', includeUncontrolled:true}).then(list => {
+    const tab = list.find(client => client.url.startsWith(scope));
+    return tab ? tab.focus() : clients.openWindow(scope);
+  }));
 });
 
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
+async function cacheCode(request, name) {
+  const cache = await caches.open(name);
+  const saved = await cache.match(request);
+  if (saved) return saved;
+  const fresh = await fetch(request);
+  if (fresh.ok && /javascript/i.test(fresh.headers.get('content-type') || '')) {
+    try { await cache.put(request, fresh.clone()); } catch (_) {}
+  }
+  return fresh;
+}
+
+self.addEventListener('fetch', event => {
+  const req = event.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-
-  // version.json ВСЕГДА берём строго из сети без какого-либо кэша
-  if (url.pathname.endsWith('version.json')) {
-    event.respondWith(
-      fetch(new Request(req, { cache: 'no-store' })).catch(() => new Response('{}'))
-    );
+  // Cache only the public, version-pinned SDK files, never requests with user data.
+  if (url.origin === 'https://www.gstatic.com' && /^\/firebasejs\/10\.7\.1\/[\w.-]+\.js$/.test(url.pathname)) {
+    event.respondWith(cacheCode(req, SDK_CACHE));
     return;
   }
-
-  // Для навигации (HTML страница) — Network First с обновлением кэша, fallback на кэш
-  if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(new Request(req, { cache: 'reload' })).then((res) => {
-        if (res && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return res;
-      }).catch(() => caches.match(req).then((r) => r || caches.match('./index.html')))
-    );
+  if (url.origin !== self.location.origin || !url.href.startsWith(scope)) return;
+  if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(fetch(new Request(req,{cache:'no-store'})).catch(() => new Response('{}')));
     return;
   }
-
-  // Для статических файлов (CSS, JS, иконки, манифест) — Stale While Revalidate
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(new Request(req, { cache: 'reload' })).then((res) => {
-        if (res && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return res;
-      }).catch(() => cached);
-      return cached || network;
-    })
-  );
+  const appEntry = url.pathname === new URL(scope).pathname || url.pathname === new URL(buildIndex).pathname;
+  if (BUILD_REV && req.mode === 'navigate' && appEntry) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      return (await cache.match(buildIndex)) || fetch(req);
+    })());
+    return;
+  }
+  // Signed-in redirects, auth.html and arbitrary filenames must not receive the app shell.
+  if (req.mode === 'navigate') return;
+  if (url.searchParams.has('build')) {
+    event.respondWith((async () => (await caches.match(req)) || fetch(req))());
+    return;
+  }
+  if (BUILD_REV && /\/(?:ai_parser\.js|js\/[\w.-]+\.js)$/.test(url.pathname)) {
+    event.respondWith(cacheCode(req, CACHE_NAME));
+  }
 });
