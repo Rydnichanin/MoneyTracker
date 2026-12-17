@@ -16,7 +16,6 @@
   <link rel="dns-prefetch" href="https://www.gstatic.com" />
   <link rel="dns-prefetch" href="https://firestore.googleapis.com" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js" />
-  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="512x512" href="./icon.png" />
@@ -205,7 +204,7 @@
     #ptr-indicator {
       position: fixed; top: 0; left: 0; right: 0; z-index: 999;
       display: flex; align-items: center; justify-content: center;
-      height: 0; overflow: hidden; background: #000;
+      height: 0; overflow: hidden; background: #000; pointer-events: none;
       transition: height 0.2s; color: #65d48b; font-size: 13px; gap: 8px;
     }
     #ptr-indicator.visible { height: 50px; }
@@ -429,7 +428,6 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc, where, getDocsFromServer, waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInWithCredential, signOut, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     const app = initializeApp({
@@ -447,9 +445,19 @@
     // не срабатывает, и ошибки при этом тоже нет, список навсегда остаётся
     // на skeleton-заглушке). Мгновенный первый рендер обеспечивает свой
     // облегчённый кэш в localStorage — см. loadCachedDataInstant/cacheTxToLocal ниже.
-    const db = getFirestore(app);
-    window.fbDB = db;
-    window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc, setDoc, arrayUnion, getDoc, where, getDocsFromServer, waitForPendingWrites };
+    let firestoreReady;
+    function ensureFirestore() {
+      if (!firestoreReady) {
+        firestoreReady = import("https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js").then(firestore => {
+          const { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites } = firestore;
+          window.fbDB = getFirestore(app);
+          window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites };
+        }).catch(error => { firestoreReady = null; throw error; });
+      }
+      return firestoreReady;
+    }
     window._fbDataArrived = false;
 
     const auth = getAuth(app);
@@ -490,7 +498,14 @@
     };
 
     // ── Запуск приложения ──────────────────────────────────────────
-    function startApp(user) {
+    async function startApp(user) {
+      try {
+        await ensureFirestore();
+      } catch (error) {
+        if (auth.currentUser?.uid === user.uid) showError('Не удалось загрузить учёт. Обновите страницу и попробуйте ещё раз. Данные не удалены.');
+        return;
+      }
+      if (auth.currentUser?.uid !== user.uid) return;
       document.getElementById("loginScreen").style.display = "none";
       document.getElementById("appScreen").style.display = "block";
       document.getElementById("drawerName").textContent = user.displayName || user.email || "Пользователь";
@@ -7962,60 +7977,55 @@
   };
 </script>
 <script>
-  // PULL TO REFRESH
-  let ptrStartY = 0, ptrActive = false;
+  // Refresh gestures only belong to the signed-in app, never the login form.
+  let ptrStartY = null, ptrTimer = null;
   const PTR_THRESHOLD = 80;
-
-  document.addEventListener('touchstart', e => {
-    if (window.scrollY === 0) {
-      ptrStartY = e.touches[0].clientY;
-      ptrActive = true;
-    }
-  }, { passive: true });
-
-  document.addEventListener('touchmove', e => {
-    if (!ptrActive) return;
-    const dist = e.touches[0].clientY - ptrStartY;
-    if (dist > 10) {
-      const ind = document.getElementById('ptr-indicator');
-      const spinner = document.getElementById('ptr-spinner');
-      const txt = document.getElementById('ptr-text');
-      ind.classList.add('visible');
-      if (dist > PTR_THRESHOLD) {
-        spinner.classList.add('spin');
-        txt.textContent = 'Отпустите для обновления';
-      } else {
-        spinner.classList.remove('spin');
-        txt.textContent = 'Потяните вниз для обновления';
-      }
-    }
-  }, { passive: true });
-
-  document.addEventListener('touchend', e => {
-    if (!ptrActive) return;
-    ptrActive = false;
-    const dist = e.changedTouches[0].clientY - ptrStartY;
-    const ind = document.getElementById('ptr-indicator');
-    const spinner = document.getElementById('ptr-spinner');
-    if (dist > PTR_THRESHOLD) {
-      document.getElementById('ptr-text').textContent = 'Обновление...';
-      setTimeout(() => {
-        ind.classList.remove('visible');
-        spinner.classList.remove('spin');
-        // Перезапускаем initApp полностью — свежие данные из Firebase
-        if (window.fbUser && window.fbDB && window.fbMethods) {
+  const ptr = document.getElementById('ptr-indicator');
+  const ptrSpinner = document.getElementById('ptr-spinner');
+  const ptrText = document.getElementById('ptr-text');
+  if (ptr && ptrSpinner && ptrText) {
+    const ptrEnabled = () => Boolean(window.fbUser) && document.getElementById('appScreen')?.style.display === 'block';
+    const resetPtr = () => {
+      ptrStartY = null;
+      if (ptrTimer !== null) clearTimeout(ptrTimer);
+      ptrTimer = null;
+      ptr.classList.remove('visible');
+      ptrSpinner.classList.remove('spin');
+    };
+    document.addEventListener('touchstart', e => {
+      if (!ptrTimer && ptrEnabled() && window.scrollY === 0 && e.touches.length === 1) {
+        ptrStartY = e.touches[0].clientY;
+      } else if (ptrTimer === null) resetPtr();
+    }, { passive: true });
+    document.addEventListener('touchmove', e => {
+      if (ptrStartY === null) return;
+      if (!ptrEnabled() || e.touches.length !== 1 || window.scrollY !== 0) { resetPtr(); return; }
+      const dist = e.touches[0].clientY - ptrStartY;
+      ptr.classList.toggle('visible', dist > 10);
+      ptrSpinner.classList.toggle('spin', dist > PTR_THRESHOLD);
+      ptrText.textContent = dist > PTR_THRESHOLD ? 'Отпустите для обновления' : 'Потяните вниз для обновления';
+    }, { passive: true });
+    document.addEventListener('touchcancel', resetPtr, { passive: true });
+    window.addEventListener('pagehide', resetPtr);
+    document.addEventListener('touchend', e => {
+      if (ptrStartY === null) return;
+      const dist = (e.changedTouches[0]?.clientY ?? ptrStartY) - ptrStartY;
+      resetPtr();
+      if (dist <= PTR_THRESHOLD || !ptrEnabled() || window.scrollY !== 0) return;
+      ptrText.textContent = 'Обновление…';
+      ptr.classList.add('visible');
+      ptrSpinner.classList.add('spin');
+      ptrTimer = setTimeout(() => {
+        resetPtr();
+        if (!ptrEnabled()) return;
+        if (window.fbDB && window.fbMethods) {
           if (window.resetApp) window.resetApp();
           window.appStarted = false;
-          setTimeout(() => window.dispatchEvent(new Event("fbReady")), 50);
-        } else if (window.render) {
-          window.render();
-        }
+          window.dispatchEvent(new Event("fbReady"));
+        } else if (window.render) window.render();
       }, 500);
-    } else {
-      ind.classList.remove('visible');
-      spinner.classList.remove('spin');
-    }
-  });
+    }, { passive: true });
+  }
 </script>
 
 

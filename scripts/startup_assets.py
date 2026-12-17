@@ -27,3 +27,6 @@ def prepare_startup_shell(out: Path) -> None:
     worker_path.write_text(worker.replace("const BUILD_REV = '';", f"const BUILD_REV = '{rev}';", 1)
                            .replace('const BUILD_ASSETS = [];', f'const BUILD_ASSETS = {json.dumps(manifest)};', 1), encoding="utf-8")
     index_path.write_text(index, encoding="utf-8")
+    # Stable direct-entry URL for recovering from a previous service worker's cached index.
+    # It uses the same account, cookies and local storage without deleting application data.
+    (out / "fresh.html").write_text(index, encoding="utf-8")

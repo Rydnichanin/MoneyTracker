@@ -11,30 +11,6 @@ OUT = ROOT / "_site"
 def extract_blocks(text: str, pattern: str):
     return list(re.finditer(pattern, text, flags=re.I | re.S))
 
-def patch_firebase_module(body: str) -> str:
-    import_pattern = r'(import\s*\{)([^}]*)(\}\s*from\s*["\'][^"\']*firebase-firestore\.js["\'])'
-    import_match = re.search(import_pattern, body)
-    if not import_match:
-        raise ValueError("Firebase Firestore import was not found in the production module")
-
-    imported_names = [name.strip() for name in import_match.group(2).split(",") if name.strip()]
-    for name in ("where", "getDocs"):
-        if name not in imported_names:
-            imported_names.append(name)
-    updated_import = import_match.group(1) + " " + ", ".join(imported_names) + " " + import_match.group(3)
-    body = body[:import_match.start()] + updated_import + body[import_match.end():]
-
-    methods_pattern = r'(window\.fbMethods\s*=\s*\{)([^}]*)(\})'
-    methods_match = re.search(methods_pattern, body)
-    if not methods_match:
-        raise ValueError("Firebase method registry was not found in the production module")
-    methods = [name.strip() for name in methods_match.group(2).split(",") if name.strip()]
-    for name in ("where", "getDocs"):
-        if name not in methods:
-            methods.append(name)
-    updated_methods = methods_match.group(1) + " " + ", ".join(methods) + " " + methods_match.group(3)
-    return body[:methods_match.start()] + updated_methods + body[methods_match.end():]
-
 def patch_startup(body: str) -> str:
     old = '''        setTimeout(() => {
           window.dispatchEvent(new Event("fbReady"));
@@ -136,15 +112,8 @@ def validate_priority_artifact() -> None:
     modules = list((OUT / "js").glob("inline-*.js"))
     firebase_module = next((path.read_text(encoding="utf-8") for path in modules
                             if "firebase-firestore.js" in path.read_text(encoding="utf-8")), "")
-    firestore_import = re.search(
-        r'import\s*\{([^}]*)\}\s*from\s*["\'][^"\']*firebase-firestore\.js["\']',
-        firebase_module,
-    )
-    if not firestore_import:
-        raise ValueError("Production Firebase Firestore import is missing")
-    imported = {name.strip() for name in firestore_import.group(1).split(",")}
-    if not {"where", "getDocs"}.issubset(imported):
-        raise ValueError("Production Firebase query methods are not imported")
+    if not re.search(r'import\(["\'][^"\']*firebase-firestore\.js["\']\)', firebase_module):
+        raise ValueError("Production Firestore lazy import is missing")
     if not re.search(r'window\.fbMethods\s*=\s*\{[^}]*\bwhere\b[^}]*\bgetDocs\b', firebase_module):
         raise ValueError("Production Firebase query methods are not exposed")
 
@@ -181,7 +150,7 @@ def main() -> None:
         attrs=match.group("attrs") or ""; body=match.group("body")
         if re.search(r"\bsrc\s*=",attrs,flags=re.I): continue
         script_no+=1; is_module=bool(re.search(r"\btype\s*=\s*[\"']module[\"']",attrs,flags=re.I))
-        if is_module: body=use_local_firebase(patch_firebase_module(body), "./")
+        if is_module: body=use_local_firebase(body, "./")
         body=patch_startup(body)
         body=patch_priority_loading(body); name=f"inline-{script_no:02d}.js"
         body=body.replace("'/sw.js'","'../sw.js'").replace('"/sw.js"','"../sw.js"').replace("'/manifest.json'","'../manifest.json'").replace('"/manifest.json"','"../manifest.json"')
