@@ -448,13 +448,26 @@
     let firestoreReady;
     function ensureFirestore() {
       if (!firestoreReady) {
-        firestoreReady = import("https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js").then(firestore => {
+        let timeoutId;
+        const loadPromise = import("https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js");
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutId = setTimeout(() => reject(Object.assign(
+            new Error('Загрузка Firebase превысила время ожидания'),
+            { code: 'firestore-sdk-timeout' }
+          )), 15000);
+        });
+        firestoreReady = Promise.race([loadPromise, timeoutPromise]).then(firestore => {
+          clearTimeout(timeoutId);
           const { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
             setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites } = firestore;
           window.fbDB = getFirestore(app);
           window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
             setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites };
-        }).catch(error => { firestoreReady = null; throw error; });
+        }).catch(error => {
+          clearTimeout(timeoutId);
+          firestoreReady = null;
+          throw error;
+        });
       }
       return firestoreReady;
     }
@@ -502,7 +515,12 @@
       try {
         await ensureFirestore();
       } catch (error) {
-        if (auth.currentUser?.uid === user.uid) showError('Не удалось загрузить учёт. Обновите страницу и попробуйте ещё раз. Данные не удалены.');
+        if (auth.currentUser?.uid === user.uid) {
+          const message = error?.code === 'firestore-sdk-timeout'
+            ? 'Подключение к Firebase не отвечает. Проверьте интернет и попробуйте войти ещё раз.'
+            : 'Не удалось загрузить данные. Проверьте интернет и попробуйте войти ещё раз.';
+          showError(message);
+        }
         return;
       }
       if (auth.currentUser?.uid !== user.uid) return;
