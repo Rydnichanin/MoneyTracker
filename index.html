@@ -459,10 +459,10 @@
         firestoreReady = Promise.race([loadPromise, timeoutPromise]).then(firestore => {
           clearTimeout(timeoutId);
           const { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
-            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites } = firestore;
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter } = firestore;
           window.fbDB = getFirestore(app);
           window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
-            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites };
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter };
         }).catch(error => {
           clearTimeout(timeoutId);
           firestoreReady = null;
@@ -1794,7 +1794,7 @@
                 } catch(e) {}
               }
               localStorage.setItem(userCacheKey('budget_categories_v1'), JSON.stringify(parsed));
-              if (window.renderBudget) window.renderBudget();
+              if (document.getElementById('tab-budget')?.classList.contains('active')) window.renderBudget?.();
             }
           } catch(e) {}
         }
@@ -1818,11 +1818,13 @@
         }
         if (data.incomeGoal !== undefined) {
           localStorage.setItem(userCacheKey('incomeGoal'), String(data.incomeGoal));
-          if (window.renderAnalytics) window.renderAnalytics();
+          if (document.getElementById('tab-income')?.classList.contains('active')) window.renderAnalytics?.();
+          else window._analyticsStale = true;
         }
         if (data.expenseGoal !== undefined) {
           localStorage.setItem(userCacheKey('expenseGoal'), String(data.expenseGoal));
-          if (window.renderExpenseFullAnalytics) window.renderExpenseFullAnalytics();
+          if (document.getElementById('tab-expense')?.classList.contains('active')) window.renderExpenseFullAnalytics?.();
+          else window._expAnalyticsStale = true;
         }
         if (data.fuelPrice !== undefined) {
           localStorage.setItem('fuelPrice', String(data.fuelPrice));
@@ -3453,8 +3455,8 @@
       window._analyticsStale = true;
     }
 
-    if (window.renderFuelTracker) window.runRenderTaskSafely('автомобиль', window.renderFuelTracker);
     if (document.getElementById('tab-expense')?.classList.contains('active')) {
+      if (window.renderFuelTracker) window.runRenderTaskSafely('автомобиль', window.renderFuelTracker);
       if (window.renderExpenseFullAnalytics) window.runRenderTaskSafely('аналитика расходов', window.renderExpenseFullAnalytics);
       if (window.renderRecurringBills) window.runRenderTaskSafely('регулярные платежи', window.renderRecurringBills);
     } else {
@@ -3466,7 +3468,7 @@
     }
 
     if (window.checkCarAndBillsReminders) window.runRenderTaskSafely('напоминания', window.checkCarAndBillsReminders);
-    if (window.renderDeletedTx) window.runRenderTaskSafely('удалённые записи', window.renderDeletedTx);
+    if (document.getElementById('tab-deleted')?.classList.contains('active') && window.renderDeletedTx) window.runRenderTaskSafely('удалённые записи', window.renderDeletedTx);
   }
 
   window.render = render;
@@ -8077,11 +8079,8 @@
       ptrTimer = setTimeout(() => {
         resetPtr();
         if (!ptrEnabled()) return;
-        if (window.fbDB && window.fbMethods) {
-          if (window.resetApp) window.resetApp();
-          window.appStarted = false;
-          window.dispatchEvent(new Event("fbReady"));
-        } else if (window.render) window.render();
+        if (window.refreshTransactions) window.refreshTransactions();
+        else if (window.render) window.render();
       }, 500);
     }, { passive: true });
   }

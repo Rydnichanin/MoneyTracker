@@ -54,24 +54,50 @@ def patch_priority_loading(body: str) -> str:
         allTx = currentRangeCache.get(key).slice(); window.allTx = allTx; debouncedRender(); return;
       }
       const cachedRange = startupLocalTx.filter(tx => tx.date >= from && (!to || tx.date <= to));
-      if (cachedRange.length) {
-        currentRangeCache.set(key, cachedRange.slice());
+      if (cachedRange.length && !allTx.length) {
         allTx=cachedRange; window.allTx=allTx; debouncedRender();
       }
       const constraints = [fbMethods.where("date", ">=", from)];
       if (to) constraints.push(fbMethods.where("date", "<=", to));
       constraints.push(fbMethods.orderBy("date", "desc"));
       window.mtStartupProfiler?.stamp('HISTORY_QUERY_START', `${from}..${to||''}`);
-      const snap = await fbMethods.getDocs(fbMethods.query(txRef, ...constraints));
+      const merged = new Map();
+      let cursor;
+      try {
+        do {
+          showTxSync('Загружаю историю… Получено записей: ' + merged.size);
+          const page = cursor ? [fbMethods.startAfter(cursor)] : [];
+          const snap = await fbMethods.getDocsFromServer(fbMethods.query(txRef, ...constraints, ...page, fbMethods.limit(250)));
+          if (request !== activeRangeRequest || window.fbUser?.uid !== uid) return;
+          snap.forEach(d => merged.set(d.id, {...d.data(), id:d.id}));
+          if (snap.size < 250) break;
+          cursor = snap.docs[snap.size - 1];
+        } while (cursor);
+        showTxSync();
+      } catch (error) {
+        if (request === activeRangeRequest && window.fbUser?.uid === uid)
+          showTxSync('История загружена не полностью. Повторите выбор периода.');
+        return;
+      }
       window.mtStartupProfiler?.stamp('HISTORY_QUERY_END');
-      const requested=[]; snap.forEach(d=>requested.push({id:d.id,...d.data()}));
       if (request !== activeRangeRequest || window.fbUser?.uid !== uid) return;
-      const merged = new Map((snap.metadata?.fromCache ? (currentRangeCache.get(key) || cachedRange) : []).map(tx => [tx.id, tx]));
-      requested.forEach(tx => merged.set(tx.id, tx));
       pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to)).forEach(tx => merged.set(tx.id, tx));
       allTx = [...merged.values()]; window.allTx = allTx;
-      currentRangeCache.set(key, allTx.slice()); debouncedRender();
+      if (from === todayForPriority && to === from) todayTx = allTx.filter(tx => !tx._pending);
+      currentRangeCache.clear();
+      currentRangeCache.set(key, allTx.slice());
     };
+    window.refreshTransactions = () => {
+      if (document.getElementById('btn-today')?.classList.contains('active'))
+        return loadDateRange(todayForPriority, todayForPriority, false).then(() => render());
+      const from = document.getElementById('fromDate').value || '0000-01-01';
+      const to = document.getElementById('toDate').value || '9999-12-31';
+      return loadDateRange(from, to, false).then(() => {
+        if (window.fbUser?.uid === uid) render();
+      });
+    };
+    window.onCustomDate = () => { _txRenderLimit = 60; window.refreshTransactions(); };
+    appCleanupHandlers.push(() => { activeRangeRequest++; delete window.refreshTransactions; });
     const todayQuery = fbMethods.query(txRef, fbMethods.where("date", "==", todayForPriority), fbMethods.orderBy("date", "desc"));
     window.mtStartupProfiler?.stamp('TODAY_QUERY_START', todayForPriority);
     const stopTransactionsListener = fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
@@ -81,9 +107,10 @@ def patch_priority_loading(body: str) -> str:
       const todayRows = getTodayRows();
       cacheTxToLocal(todayRows, [todayForPriority]);
       currentRangeCache.clear();
-      showTxSync(); window._fbDataArrived = true;
+      window._fbDataArrived = true;
       window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_RECEIVED', `records=${todayRows.length}`);
       if (document.getElementById('btn-today')?.classList.contains('active')) {
+        showTxSync();
         allTx = todayRows; window.allTx = allTx; debouncedRender();
         if (document.getElementById('historySheet')?.classList.contains('open')) window.runRenderTaskSafely?.('история', renderHistorySheet);
       }
@@ -102,6 +129,7 @@ def patch_priority_loading(body: str) -> str:
         let todayRows;
         try { activeRangeRequest++; todayRows = getTodayRows(); } catch (_) { /* Called before listener initialization. */ }
         if (!Array.isArray(todayRows)) todayRows = (allTx || []).filter(tx => tx.date === getToday());
+        if (window._fbDataArrived) showTxSync();
         allTx=todayRows.slice(); window.allTx=allTx; render();
         window.mtStartupProfiler?.stamp('TODAY_RENDER_READY', `records=${allTx.length}`); return;
       }

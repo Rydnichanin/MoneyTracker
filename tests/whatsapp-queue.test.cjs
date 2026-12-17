@@ -12,7 +12,7 @@ function client({remote=[],state=new Map(),online=true}={}){
    getDocsFromServer:async d=>{reads.push(d);return {forEach:fn=>remote.filter(t=>t.date===d).forEach(t=>fn({id:t.id,data:()=>t}))}},
    setDoc:async({id},data)=>{writes.push({id,data});remote.push({...data,id})}};
  const context=vm.createContext({window,navigator:{onLine:online},fbMethods:methods,fbDB:{},txRef:{},uid:'u1',allTx:[],console,setTimeout,
-   cacheTxToLocal(){},safeRender(){},userCacheKey:k=>k,CACHE_TX_KEY:'cache',
+   appCleanupHandlers:[],cacheTxToLocal(){},safeRender(){},userCacheKey:k=>k,CACHE_TX_KEY:'cache',
    localStorage:{getItem:k=>state.get(k),setItem:(k,v)=>state.set(k,v)}});
  vm.runInContext(get('  function sameActiveDelivery(', '  function initApp() {')+get('    const PENDING_TX_KEY =', '    // PRIORITY DATA:'),context);
  return {window,writes,reads,events,messages,context,state};
@@ -49,6 +49,7 @@ test('queued delivery can be cancelled offline without contacting Firebase',()=>
 test('priority build keeps cached data on cache-only snapshot and does not reset history',()=>{
  const state={pendingTx:[],startupCachedTx:[savedRow()],allTx:[],getToday:()=>row.date,txRef:{},uid:'u1',fbMethods:{query(){},where(){},orderBy(){},onSnapshot(q,opt,cb){ assert.equal(opt.includeMetadataChanges,true);state.cb=cb}},
    window:{fbUser:{uid:'u1'}},cacheTxToLocal:(rows,days)=>state.saved={rows,days},showTxSync:(t)=>{state.status=t},debouncedRender(){},document:{getElementById:id=>id==='btn-today'?{classList:{contains:()=>state.isToday}}:null}};
+ state.appCleanupHandlers=[];
  vm.createContext(state);vm.runInContext(get('    // PRIORITY DATA:', '    document.getElementById("txForm").onsubmit'),state);
  assert.equal(vm.runInContext('getTodayRows().length',state),1);
  state.cb({metadata:{fromCache:true},forEach(){}});assert.equal(state.saved,undefined);
