@@ -512,31 +512,34 @@
 
     // ── Запуск приложения ──────────────────────────────────────────
     async function startApp(user) {
-      try {
-        await ensureFirestore();
-      } catch (error) {
-        if (auth.currentUser?.uid === user.uid) {
-          const message = error?.code === 'firestore-sdk-timeout'
-            ? 'Подключение к Firebase не отвечает. Проверьте интернет и попробуйте войти ещё раз.'
-            : 'Не удалось загрузить данные. Проверьте интернет и попробуйте войти ещё раз.';
-          showError(message);
-        }
-        return;
-      }
-      if (auth.currentUser?.uid !== user.uid) return;
+      if (!user?.uid) return;
+      if (auth.currentUser && auth.currentUser.uid !== user.uid) return;
+      window.fbUser = user;
       document.getElementById("loginScreen").style.display = "none";
       document.getElementById("appScreen").style.display = "block";
       document.getElementById("drawerName").textContent = user.displayName || user.email || "Пользователь";
       document.getElementById("drawerEmail").textContent = user.email || "";
-      window.fbUser = user;
-      try { if (user && user.uid) localStorage.setItem('cached_last_uid', user.uid); } catch(e) {}
-      if (!window.appStarted) {
-        window.appStarted = true;
-        // Показываем skeleton-заглушку только если в локальном кэше ещё нет данных
-        const listEl = document.getElementById('list');
-        if (listEl && (!window.allTx || window.allTx.length === 0)) {
-          listEl.innerHTML = Array(5).fill('<div class="skeleton-row"></div>').join('');
-        }
+      try { localStorage.setItem('cached_last_uid', user.uid); } catch(e) {}
+      if (window.appStarted) return;
+      window.appStarted = true;
+
+      const listEl = document.getElementById('list');
+      if (listEl && (!window.allTx || window.allTx.length === 0)) {
+        listEl.innerHTML = Array(5).fill('<div class="skeleton-row"></div>').join('');
+      }
+      try {
+        await ensureFirestore();
+      } catch (error) {
+        console.error('Не удалось загрузить Firestore после входа:', error);
+        window.appStarted = false;
+        const message = error?.code === 'firestore-sdk-timeout'
+          ? 'Firebase не ответил за 15 секунд.'
+          : 'Не удалось загрузить модуль Firebase.';
+        if (listEl) listEl.innerHTML = `<div class="muted" style="padding:10px 0;">⚠️ ${message} Проверьте интернет и попробуйте снова. Данные не удалены.<br><button onclick="location.reload()" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #2a2a2a;background:#1c1c1e;color:#65d48b;font-size:13px;cursor:pointer;">🔄 Повторить</button></div>`;
+        return;
+      }
+      if (window.fbUser?.uid !== user.uid || (auth.currentUser && auth.currentUser.uid !== user.uid)) return;
+      {
         // Сторожевой таймер: если через 14 сек список так и не наполнился реальными
         // данными (например, слушатель Firebase не смог подключиться даже после
         // автоматического отката с офлайн-кэша на обычный режим), показываем
@@ -647,17 +650,26 @@
     };
 
     // Проверка сохранённого токена (если вход выполнялся через auth.html в браузере)
+    let pendingTokenCheck = false;
     const checkPendingToken = async () => {
+      if (pendingTokenCheck) return;
+      let pending = null;
       try {
-        const pending = localStorage.getItem("pendingIdToken");
+        pending = localStorage.getItem("pendingIdToken");
         if (pending && !window.fbUser) {
-          localStorage.removeItem("pendingIdToken");
+          pendingTokenCheck = true;
           const credential = GoogleAuthProvider.credential(pending);
           await signInWithCredential(auth, credential);
+          localStorage.removeItem("pendingIdToken");
           window.showToast("✅ Вход через Google выполнен!");
         }
       } catch(e) {
         console.warn("checkPendingToken error:", e);
+        if (pending && !auth.currentUser) {
+          showError('Не удалось завершить вход через Google: ' + getAuthErrorMessage(e));
+        }
+      } finally {
+        pendingTokenCheck = false;
       }
     };
     window.addEventListener("focus", checkPendingToken);
