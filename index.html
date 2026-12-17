@@ -552,6 +552,7 @@
       if (user) {
         startApp(user);
       } else {
+        if (window.resetApp) window.resetApp();
         document.getElementById("loginScreen").style.display = "flex";
         document.getElementById("appScreen").style.display = "none";
         window.fbUser = null;
@@ -2394,12 +2395,32 @@
     return loaded;
   }
   let appInitialized = false; window.appInitialized = false;
+  let appCleanupHandlers = [];
+  function cleanupAppInitialization() {
+    appCleanupHandlers.splice(0).forEach(cleanup => {
+      try { cleanup(); } catch(e) { console.warn('Ошибка очистки Firebase инициализации:', e); }
+    });
+  }
   function tryInitApp() {
     if (appInitialized) return;
-    if (window.fbDB && window.fbMethods && window.fbUser) { appInitialized = true; window.appInitialized = true; initApp(); }
+    if (window.fbDB && window.fbMethods && window.fbUser) {
+      appInitialized = true; window.appInitialized = true;
+      try {
+        initApp();
+      } catch(e) {
+        console.error('Не удалось запустить приложение:', e);
+        cleanupAppInitialization();
+        appInitialized = false; window.appInitialized = false;
+        const listEl = document.getElementById('list');
+        if (listEl) listEl.innerHTML = `<div class="muted" style="padding:10px 0;">⚠️ Не удалось запустить приложение: ${esc(e.message || 'ошибка инициализации')}<br><button onclick="location.reload()" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #2a2a2a;background:#1c1c1e;color:#65d48b;font-size:13px;cursor:pointer;">🔄 Повторить</button></div>`;
+      }
+    }
   }
   // Позволяем внешнему коду сбросить флаг
-  window.tryInitApp = tryInitApp; window.resetApp = () => { appInitialized = false; window.appInitialized = false; };
+  window.tryInitApp = tryInitApp; window.resetApp = () => {
+    cleanupAppInitialization();
+    appInitialized = false; window.appInitialized = false;
+  };
   window.addEventListener("fbReady", tryInitApp);
   const checkFB = setInterval(() => {
     if (window.fbDB && window.fbMethods && window.fbUser) { clearInterval(checkFB); tryInitApp(); }
@@ -2444,6 +2465,7 @@
   }
 
   function initApp() {
+    cleanupAppInitialization();
     const { fbDB, fbMethods } = window;
     const uid = window.fbUser.uid;
     // Кэш читается только после получения UID, чтобы не смешивать записи разных аккаунтов.
@@ -2473,7 +2495,9 @@
     // Сбрасываем таймер при любом действии пользователя
     ['touchstart','click','keydown','scroll'].forEach(evt => {
       document.addEventListener(evt, resetSessionTimer, { passive: true });
+      appCleanupHandlers.push(() => document.removeEventListener(evt, resetSessionTimer));
     });
+    appCleanupHandlers.push(() => { if (_sessionTimer) clearTimeout(_sessionTimer); });
     resetSessionTimer(); // Запускаем сразу при входе
 
     const getToday = () => {
@@ -2519,7 +2543,7 @@
       } catch(e) { console.warn('Мгновенный рендер из кэша не удался:', e.message); }
     }
 
-    fbMethods.onSnapshot(setRef, (snap) => {
+    const stopSettingsListener = fbMethods.onSnapshot(setRef, (snap) => {
       window._fbDataArrived = true;
       try {
         DEFAULTS = { income: [], expense: [] }; window.DEFAULTS = DEFAULTS; ACCOUNTS = [];
@@ -2560,6 +2584,7 @@
       console.error('Ошибка загрузки настроек из Firebase:', err);
       window.showToast('⚠️ ' + window.firebaseErrorRu(err), 'error');
     });
+    appCleanupHandlers.push(stopSettingsListener);
 
     window.addCategory = async () => {
       const name = document.getElementById("setCatName").value.trim();
@@ -2964,10 +2989,13 @@
       return fresh.length;
     };
     window.addEventListener('online', syncPendingTx);
+    appCleanupHandlers.push(() => window.removeEventListener('online', syncPendingTx));
     window.addEventListener('focus', syncPendingWA);
     window.addEventListener('moneytracker-records-changed', syncPendingWA);
+    appCleanupHandlers.push(() => window.removeEventListener('focus', syncPendingWA));
+    appCleanupHandlers.push(() => window.removeEventListener('moneytracker-records-changed', syncPendingWA));
 
-    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {
+    const stopTransactionsListener = fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {
       if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       window._fbDataArrived = true; showTxSync();
       try {
@@ -3003,6 +3031,7 @@
         </div>`;
       }
     });
+    appCleanupHandlers.push(stopTransactionsListener);
 
     document.getElementById("txForm").onsubmit = async (e) => {
       e.preventDefault();
