@@ -25,8 +25,11 @@ def patch_startup(body: str) -> str:
     return body
 
 def patch_priority_loading(body: str) -> str:
-    marker = '    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {'
-    start = body.find(marker)
+    markers = (
+        '    const stopTransactionsListener = fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {',
+        '    fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {'
+    )
+    start = next((body.find(marker) for marker in markers if body.find(marker) != -1), -1)
     if start == -1:
         return body
     end_marker = '    document.getElementById("txForm").onsubmit ='
@@ -71,7 +74,7 @@ def patch_priority_loading(body: str) -> str:
     };
     const todayQuery = fbMethods.query(txRef, fbMethods.where("date", "==", todayForPriority), fbMethods.orderBy("date", "desc"));
     window.mtStartupProfiler?.stamp('TODAY_QUERY_START', todayForPriority);
-    fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
+    const stopTransactionsListener = fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
       if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       const freshToday=[]; snap.forEach(d=>freshToday.push({id:d.id,...d.data()}));
       todayTx = freshToday;
@@ -90,6 +93,7 @@ def patch_priority_loading(body: str) -> str:
       console.error('[Priority] Today data failed to load:', error);
       window.showToast('⚠️ ' + (window.firebaseErrorRu ? window.firebaseErrorRu(error) : 'Firebase не выполнил запрос. Проверьте интернет и попробуйте ещё раз.'), 'error');
     });'''
+    replacement += '\n    appCleanupHandlers.push(stopTransactionsListener);'
     body=body[:start] + replacement + "\n\n" + body[end:]
     old='''      } else { f.value=""; t.value=""; dateRow.style.display='none'; }
       render();'''
