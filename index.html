@@ -513,7 +513,7 @@
     // ── Запуск приложения ──────────────────────────────────────────
     async function startApp(user) {
       if (!user?.uid) return;
-      if (auth.currentUser && auth.currentUser.uid !== user.uid) return;
+      if (auth.currentUser?.uid !== user.uid) return;
       window.fbUser = user;
       document.getElementById("loginScreen").style.display = "none";
       document.getElementById("appScreen").style.display = "block";
@@ -538,7 +538,7 @@
         if (listEl) listEl.innerHTML = `<div class="muted" style="padding:10px 0;">⚠️ ${message} Проверьте интернет и попробуйте снова. Данные не удалены.<br><button onclick="location.reload()" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #2a2a2a;background:#1c1c1e;color:#65d48b;font-size:13px;cursor:pointer;">🔄 Повторить</button></div>`;
         return;
       }
-      if (window.fbUser?.uid !== user.uid || (auth.currentUser && auth.currentUser.uid !== user.uid)) return;
+      if (window.fbUser?.uid !== user.uid || auth.currentUser?.uid !== user.uid) return;
       {
         // Сторожевой таймер: если через 14 сек список так и не наполнился реальными
         // данными (например, слушатель Firebase не смог подключиться даже после

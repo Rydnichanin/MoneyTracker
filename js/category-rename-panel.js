@@ -104,7 +104,9 @@
     });
 
     render(root);
-    new MutationObserver(() => render(root)).observe(root, { childList: true, subtree: true });
+    // The dropdown lives outside settingsList. Never observe our own option updates.
+    const list = root.querySelector('#settingsList');
+    if (list) new MutationObserver(() => render(root)).observe(list, { childList: true, subtree: true });
   }
 
   function watch() {
