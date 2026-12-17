@@ -62,7 +62,7 @@
       }
 
       const script = document.createElement('script');
-      script.src = './js/category-rename-panel.js?v=2';
+      script.src = './js/category-rename-panel.js?v=5752f6a';
       script.async = true;
       script.dataset.moneytrackerCategoryRename = '1';
       script.onload = () => resolve();
