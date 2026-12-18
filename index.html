@@ -3178,12 +3178,16 @@
     syncPendingTx();
   }
 
+  const transferWrites = new Set();
   window.doTransfer = async () => {
     const from=document.getElementById("transferFrom").value, to=document.getElementById("transferTo").value;
     const amt=Number(document.getElementById("transferAmount").value), date=document.getElementById("transferDate").value;
     if(!amt||amt<=0) return window.showToast('Введите сумму', 'error');
     if(from===to) return window.showToast('Счета должны быть разными', 'error');
     if(!date) return window.showToast('Выберите дату', 'error');
+    const submission = JSON.stringify([window.fbUser?.uid, from, to, amt, date]);
+    if (transferWrites.has(submission)) return;
+    transferWrites.add(submission);
     try {
       await window.fbMethods.addDoc(window.fbMethods.collection(window.fbDB,"users",window.fbUser.uid,"transactions"),{
         type:'transfer',amount:amt,fromAccount:from,toAccount:to,account:from,
@@ -3191,10 +3195,17 @@
         time:new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),
         createdAt:Date.now(),comment:`${from} → ${to}`
       });
-      document.getElementById("transferAmount").value="";
+      if (document.getElementById("transferFrom").value === from &&
+          document.getElementById("transferTo").value === to &&
+          Number(document.getElementById("transferAmount").value) === amt &&
+          document.getElementById("transferDate").value === date) {
+        document.getElementById("transferAmount").value = "";
+      }
       window.showToast(`Переведено ${amt.toLocaleString()} ₸`);
     } catch(e) {
       window.showToast('⚠️ Не удалось выполнить перевод. ' + window.firebaseErrorRu(e), 'error');
+    } finally {
+      transferWrites.delete(submission);
     }
   };
 
@@ -7013,7 +7024,12 @@
     populateCategories(t.type || 'expense', t.categoryName);
   };
 
+  const recordEditsInFlight = new Set();
   window.confirmEditTx = async (id) => {
+    const lockKey = JSON.stringify([window.fbUser?.uid, id]);
+    if (recordEditsInFlight.has(lockKey)) return;
+    const dialog = document.getElementById('_editDialog');
+    if (!dialog) return;
     const amt = Number(document.getElementById('_editAmt').value);
     if (!amt || amt <= 0) {
       document.getElementById('_editAmt').style.borderColor = '#ff6b6b';
@@ -7058,32 +7074,41 @@
 
     upd.fullTank = Boolean(fullTankVal && isFuel);
 
-    document.getElementById('_editDialog').remove();
 
-    // Optimistically update in-memory
     const target = (window.allTx || []).find(tx => tx.id === id);
-    if (target) {
-      Object.assign(target, upd);
-    }
-    safeRender();
-    if (window.renderFuelTracker) window.renderFuelTracker();
-    if (window.renderDeletedTx) window.renderDeletedTx();
-    if (document.getElementById('historySheet')?.classList.contains('open')) renderHistorySheet();
-    cacheTxToLocal();
+    const keys = Object.keys(upd);
+    const previous = keys.map(key => target?.[key]);
+    const owner = window.fbUser?.uid;
+    const isLocal = String(id).startsWith('tmp_');
+    recordEditsInFlight.add(lockKey);
 
     try {
-      if (String(id).startsWith('tmp_')) {
-        window.showToast('✅ Изменено локально');
-        return;
+      // Keep the authoritative amounts and the form intact on a failed cloud write.
+      if (!isLocal) {
+        await window.fbMethods.updateDoc(
+          window.fbMethods.doc(window.fbDB, "users", owner, "transactions", id),
+          upd
+        );
       }
-      await window.fbMethods.updateDoc(
-        window.fbMethods.doc(window.fbDB, "users", window.fbUser.uid, "transactions", id),
-        upd
-      );
-      window.showToast('✅ Изменения сохранены');
+      if (window.fbUser?.uid !== owner) return;
+      const current = (window.allTx || []).find(tx => tx.id === id);
+      // Never apply an older result over an incoming edit, deletion or replacement.
+      if (current && current === target && !current.isDeleted && !current.deletedAt &&
+          keys.every((key, index) => current[key] === previous[index])) {
+        Object.assign(current, upd);
+        safeRender();
+        if (window.renderFuelTracker) window.renderFuelTracker();
+        if (window.renderDeletedTx) window.renderDeletedTx();
+        if (document.getElementById('historySheet')?.classList.contains('open')) renderHistorySheet();
+        cacheTxToLocal();
+      }
+      if (document.getElementById('_editDialog') === dialog) dialog.remove();
+      window.showToast(isLocal ? '✓ Изменено локально' : '✓ Изменения сохранены');
     } catch(e) {
-      window.showToast('Ошибка сохранения на сервере: ' + (e.message || e), 'error');
+      window.showToast('Ошибка сохранения на сервер: ' + (e.message || e), 'error');
       console.error('editTx save:', e);
+    } finally {
+      recordEditsInFlight.delete(lockKey);
     }
   };
 
