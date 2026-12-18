@@ -2,16 +2,16 @@ const {test}=require('node:test'), assert=require('node:assert/strict'), fs=requ
 const index=fs.readFileSync('index.html','utf8');
 const cut=(a,b)=>{const i=index.indexOf(a),j=index.indexOf(b,i+1);assert(i>=0&&j>i);return index.slice(i,j)};
 function setup(value) {
- const history=[], warnings=[], button={};
- const window={showToast:msg=>warnings.push(msg),saveWA(){}};
- const fields={waInput:{value},saveWABtn:{}};
+ const history=[], warnings=[], button={disabled:false};
+ const window={showToast:msg=>warnings.push(msg),fbUser:{uid:"test"},moneyTrackerWorkDate:()=>"2026-12-17",queueMoneyTrackerDelivery(rows,accepted){rows.forEach(r=>accepted.add(r));return rows.length}};
+ const fields={waInput:{value,addEventListener(){}},waPoint:{value:"F1",addEventListener(){}},nightMode:{addEventListener(){}},waResult:{style:{}},saveWABtn:{}};
  const context=vm.createContext({
-   window, nightMode:false, waEntries:[], renderWAResult(){},loadCustomAddressesAsync:async()=>[],
+   window, nightMode:false, waEntries:[], renderWAResult(){},loadCustomAddresses:()=>[],
    localStorage:{getItem:()=>null},
    document:{getElementById:x=>fields[x],querySelector:()=>button},
    upsertClient:async(_phone,address,_date,data)=>{history.push({address,point:data.point})}
  });
- vm.runInContext(cut('  const DACHA_PRICE','  // "Обучение":')+cut('  window.parseWA = async','  function renderWAResult'),context);
+ vm.runInContext(cut('  const DACHA_PRICE','  // "Обучение":')+cut('  function deliveryRates(', '  function renderWAResult')+cut('  window.saveWA = async','  // ── АВТОМАТИЧЕСКИЙ'),context);
  return {window,history,warnings,button,context};
 }
 const plain=x=>JSON.parse(JSON.stringify(x));
@@ -23,6 +23,8 @@ test('local WhatsApp button handles F1/F3 timestamps, п/кв and phone before o
    {point:'F1',address:'1-26-78п',amount:150,msgTime:'12:01'},
    {point:'F3',address:'1-26-78кв',amount:300,msgTime:'12:02'}
  ]);
+ assert.deepEqual(c.history,[],'preview does not write client history');
+ await c.window.saveWA();
  assert.deepEqual(c.history,[{point:'F1',address:'1-26-78п'},{point:'F3',address:'1-26-78кв'}]);
  assert.equal(c.button.disabled,false);
 });

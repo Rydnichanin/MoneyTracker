@@ -41,6 +41,7 @@ def patch_priority_loading(body: str) -> str:
     const startupLocalTx = [...(startupCachedTx || allTx || [])];
     let todayTx = startupLocalTx.filter(tx => tx.date === todayForPriority);
     let activeRangeRequest = 0;
+    let todayRevision = 0;
     const currentRangeCache = new Map();
     let todaySignature;
     const cacheKey = (from, to) => `${from || ''}:${to || ''}`;
@@ -50,6 +51,8 @@ def patch_priority_loading(body: str) -> str:
       return [...merged.values()].sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0));
     };
     const loadDateRange = async (from, to, useCache = true, confirmLedger = false) => {
+      const todayOnly = from === todayForPriority && to === from;
+      const revision = todayRevision;
       const ledgerRevision = window._mtLedgerRevision || 0;
       const key = cacheKey(from, to), request = ++activeRangeRequest;
       const pendingForRange = () => pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to));
@@ -64,8 +67,8 @@ def patch_priority_loading(body: str) -> str:
         present(cached.rows, false); showTxSync(); debouncedRender(); return;
       }
       const cachedRange = cached?.rows || startupLocalTx.filter(tx => tx.date >= from && (!to || tx.date <= to) && !tx._pending);
-      const isCurrent = () => request === activeRangeRequest && window.fbUser?.uid === uid;
-      present(cachedRange, true);
+      const isCurrent = () => request === activeRangeRequest && window.fbUser?.uid === uid && (!todayOnly || revision === todayRevision);
+      present(todayOnly ? getTodayRows() : cachedRange, true);
       debouncedRender();
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         showTxSync('Нет интернета. Показаны сохранённые записи; итоги недоступны. Когда сеть появится, выберите период ещё раз.');
@@ -79,7 +82,7 @@ def patch_priority_loading(body: str) -> str:
       let cursor;
       try {
         do {
-          showTxSync('Загружаю историю… Получено записей: ' + merged.size);
+          showTxSync(todayOnly ? 'Запрашиваю записи за сегодня…' : 'Загружаю историю… Получено записей: ' + merged.size);
           const page = cursor ? [fbMethods.startAfter(cursor)] : [];
           const query = fbMethods.query(txRef, ...constraints, ...page, fbMethods.limit(250));
           const snap = await boundedFirestoreRead(fbMethods.getDocsFromServer(query));
@@ -106,13 +109,18 @@ def patch_priority_loading(body: str) -> str:
       }
       present(rows, false);
       showTxSync();
-      if (from === todayForPriority && to === from) todayTx = rows;
+      if (todayOnly) {
+        todayTx = rows;
+        window._mtTodayConfirmed = true;
+        window._fbDataArrived = true;
+        cacheTxToLocal(allTx, [todayForPriority]);
+      }
       if (currentRangeCache.size >= 4) currentRangeCache.clear();
       currentRangeCache.set(key, {rows, loadedAt: Date.now()});
     };
     window.refreshTransactions = () => {
       if (document.getElementById('btn-today')?.classList.contains('active'))
-        return loadDateRange(todayForPriority, todayForPriority, false).then(() => render());
+        return loadDateRange(todayForPriority, todayForPriority, false).then(() => { if (window.fbUser?.uid === uid) render(); });
       const from = document.getElementById('fromDate').value || '0000-01-01';
       const to = document.getElementById('toDate').value || '9999-12-31';
       return loadDateRange(from, to, false, document.getElementById('btn-all')?.classList.contains('active')).then(() => {
@@ -133,11 +141,12 @@ def patch_priority_loading(body: str) -> str:
     window.mtStartupProfiler?.stamp('TODAY_QUERY_START', todayForPriority);
     const todayNotice = setTimeout(() => {
       if (document.getElementById('btn-today')?.classList.contains('active') && !window._mtTodayConfirmed)
-        showTxSync('Firebase пока не ответил. Если есть сохранённые записи, они показаны; синхронизация продолжается.');
+        window.refreshTransactions?.();
     }, 8000);
     const stopTransactionsListener = fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
       if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       const freshToday=[]; snap.forEach(d=>freshToday.push({id:d.id,...d.data()}));
+      todayRevision++;
       todayTx = freshToday;
       const todayRows = getTodayRows();
       cacheTxToLocal(todayRows, [todayForPriority]);

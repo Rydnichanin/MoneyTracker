@@ -527,6 +527,20 @@
       if (listEl && (!window.allTx || window.allTx.length === 0)) {
         listEl.innerHTML = Array(5).fill('<div class="skeleton-row"></div>').join('');
       }
+      // После проверки UID показываем кэш, пока загружается модуль Firestore.
+      try {
+        if (window.loadCachedDataInstant?.(user.uid) && window.allTx.length) {
+          const now = new Date();
+          if (now.getHours() < 3) now.setDate(now.getDate() - 1);
+          const day = new Date(now - now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+          document.getElementById('fromDate').value = document.getElementById('toDate').value = day;
+          window._mtPeriodIncomplete = true;
+          const state = document.getElementById('txSyncState');
+          state.hidden = false;
+          state.textContent = 'Последние сохранённые данные · подключаюсь к Firebase…';
+          window.render();
+        }
+      } catch (error) { console.warn('Не удалось отобразить кэш', error.message); }
       try {
         await ensureFirestore();
       } catch (error) {
@@ -535,7 +549,9 @@
         const message = error?.code === 'firestore-sdk-timeout'
           ? 'Firebase не ответил за 15 секунд.'
           : 'Не удалось загрузить модуль Firebase.';
-        if (listEl) listEl.innerHTML = `<div class="muted" style="padding:10px 0;">⚠️ ${message} Проверьте интернет и попробуйте снова. Данные не удалены.<br><button onclick="location.reload()" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #2a2a2a;background:#1c1c1e;color:#65d48b;font-size:13px;cursor:pointer;">🔄 Повторить</button></div>`;
+        const target = window.allTx?.length ? document.getElementById('txSyncState') : listEl;
+        if (target) target.hidden = false;
+        if (target) target.innerHTML = `<div class="muted" style="padding:10px 0;">⚠️ ${message} Проверьте интернет и попробуйте снова. Данные не удалены.<br><button onclick="location.reload()" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #2a2a2a;background:#1c1c1e;color:#65d48b;font-size:13px;cursor:pointer;">🔄 Повторить</button></div>`;
         return;
       }
       if (window.fbUser?.uid !== user.uid || auth.currentUser?.uid !== user.uid) return;
@@ -746,6 +762,8 @@
       window.resetApp && window.resetApp();
       window._clientsCache = null;
       window._customAddrsCache = null;
+      document.getElementById('waInput').value = '';
+      window.clearWAResult?.();
       await signOut(auth);
     };
 
@@ -1377,6 +1395,10 @@
           <span>⚙️ Настройки цен</span>
           <span style="color:#444;font-size:11px;" id="pricesSummary">F1/F2/F3: 150/300 ₸</span>
         </button>
+        <label for="waPoint">Если точка не указана в сообщении</label>
+        <select id="waPoint" style="margin:6px 0 10px">
+          <option>F1</option><option>F2</option><option>F3</option><option>ALLEY PUB</option><option>LSK CARGO</option>
+        </select>
         <textarea id="waInput" placeholder="Вставь сообщения из WhatsApp сюда..." 
           style="width:100%;height:140px;padding:12px;border-radius:10px;border:1px solid #222;background:#1a1a1a;color:#fff;font-size:14px;resize:none;box-sizing:border-box;outline:none;font-family:-apple-system,sans-serif;"></textarea>
         
@@ -1395,6 +1417,7 @@
           </button>
         </div>
       </div>
+    </div>
     <!-- УДАЛЁННЫЕ ЗАПИСИ: мягкое удаление позволяет восстановить операцию -->
     <div class="tab" id="tab-deleted">
       <div class="card">
@@ -1706,7 +1729,8 @@
         const snap = await fbMethods.getDoc(fbMethods.doc(fbDB, 'users', fbUser.uid));
         const data = snap.data ? snap.data() : {};
         if (data && data.customAddresses) {
-          const arr = JSON.parse(data.customAddresses);
+          const arr = Array.isArray(data.customAddresses) ? data.customAddresses : JSON.parse(data.customAddresses);
+          if (!Array.isArray(arr) || window.fbUser?.uid !== fbUser.uid) return [];
           window._customAddrsCache = arr;
           localStorage.setItem(userCacheKey('waCustomAddrs'), JSON.stringify(arr));
           console.log('[Адреса] Из Firebase:', arr.length, 'адресов');
@@ -2513,6 +2537,7 @@
       syncState.textContent = text;
       syncState.hidden = !text;
     };
+    window._fbDataArrived = false;
     showTxSync(startupCachedTx.length ? 'Последние сохранённые данные · сверяю с Firebase…' : 'Запрашиваю данные из Firebase…');
     const userDoc = fbMethods.doc(fbDB, "users", uid);
     const txRef = fbMethods.collection(fbDB, "users", uid, "transactions");
@@ -2572,6 +2597,9 @@
     // ── Мгновенная отрисовка из локального кэша ────────────────────
     // Пока Firestore ещё грузится (сеть/холодный старт), показываем то,
     // что видели в прошлый раз — форма и списки не пустые с первой секунды.
+    if (!document.getElementById('fromDate').value) {
+      document.getElementById('fromDate').value = document.getElementById('toDate').value = getToday();
+    }
     if (allTx.length || DEFAULTS.income.length || DEFAULTS.expense.length || ACCOUNTS.length) {
       try {
         updateUI(true);
@@ -2579,8 +2607,8 @@
       } catch(e) { console.warn('Мгновенный рендер из кэша не удался:', e.message); }
     }
 
-    const stopSettingsListener = fbMethods.onSnapshot(setRef, (snap) => {
-      window._fbDataArrived = true;
+    const stopSettingsListener = fbMethods.onSnapshot(setRef, {includeMetadataChanges:true}, (snap) => {
+      if (window.fbUser?.uid !== uid || (snap.metadata?.fromCache && snap.empty)) return;
       try {
         DEFAULTS = { income: [], expense: [] }; window.DEFAULTS = DEFAULTS; ACCOUNTS = [];
         let setHtml = "";
@@ -3034,7 +3062,7 @@
         }
       } finally { syncingWA = false; }
     }
-    window.queueMoneyTrackerDelivery = (entries) => {
+    window.queueMoneyTrackerDelivery = (entries, accepted = null) => {
       if (window.fbUser?.uid !== uid) throw new Error('Сначала войди в приложение.');
       const fresh = [];
       for (const raw of entries) {
@@ -3044,6 +3072,7 @@
         // Prevent repeated taps on this device; cached confirmed rows may be stale and are checked on the server.
         if ([...pendingTx, ...fresh].some(tx => sameActiveDelivery(tx, data))) continue;
         fresh.push({ ...data, id: fbMethods.doc(txRef).id, _pending: true });
+        accepted?.add(raw);
       }
       pendingTx = [...pendingTx, ...fresh];
       try { persistPendingTx(); }
@@ -3068,6 +3097,7 @@
 
     const stopTransactionsListener = fbMethods.onSnapshot(fbMethods.query(txRef, fbMethods.orderBy("date","desc")), {includeMetadataChanges:true}, (snap) => {
       if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
+      window._mtPeriodIncomplete = false;
       window._fbDataArrived = true; showTxSync();
       try {
         const serverTx = [];
@@ -7244,7 +7274,7 @@
 
     // 2. Дачи / сады / СНТ — отдельная фиксированная цена
     if (tokens.some(t => DACHA_ROOTS.some(r => t.startsWith(r)) || t === 'снт')) {
-      return { type: 'другое', amount: DACHA_PRICE, confident: true, source: 'dacha' };
+      return { type: 'другое', amount: a.includes("кпп") ? 2000 : DACHA_PRICE, confident: true, source: 'dacha' };
     }
 
     // 3. Отдельные улицы частного сектора — своя фиксированная цена
@@ -7252,30 +7282,32 @@
       return { type: 'другое', amount: STREET_PRICE, confident: true, source: 'street' };
     }
 
+    if (/газовик/.test(a)) return { type: 'другое', amount: 1000, confident: true, source: 'gas' };
+    if (/речк/.test(a)) return { type: 'другое', amount: 1500, confident: true, source: 'river' };
     // 4. Гараж / бокс / кооператив — считаем как "до подъезда"
-    if (tokens.some(t => t.startsWith('гараж') || t.startsWith('бокс') || t.startsWith('кооператив'))) {
+    if (tokens.some(t => /^(гараж|коттедж|колизей)/.test(t) || t.startsWith('бокс') || t.startsWith('кооператив'))) {
       return { type: 'до подъезда', amount: prices.under, confident: true, source: 'garage' };
     }
 
     // 5. Явные маркеры подъезда: 1п/2п/3п, пд, под, подъезд, п.п.
-    const hasFlatKeyword = /кв\.?\s*\d+/.test(a) || tokens.some(t => t.startsWith('кварт')) || /\d+кв$/i.test(a);
+    const hasFlatKeyword = /кв\.?\s*\d+|\d+\s*кв(?:\.|\s|$)/.test(a) || tokens.some(t => t.startsWith('кварт')) || /\d+кв$/i.test(a);
     const hasEntranceMarker = !hasFlatKeyword && (
-      tokens.some(t => /^\d*п$/i.test(t) || t === 'пд' || t === 'под' || t.startsWith('подъезд')) ||
+      tokens.some(t => /^\d*п$/i.test(t) || t === 'пд' || t === 'под' || /^(?:подъ?езд|подьезд)/.test(t)) ||
       /п\.п\.?$|пп$/i.test(a) || /последний\s*подъезд/i.test(a)
     );
     if (hasEntranceMarker) {
       return { type: 'до подъезда', amount: prices.under, confident: true, source: 'entrance-kw' };
     }
 
-    const segs = a.split(/[-–]/).map(s => s.trim()).filter(Boolean);
+    const segs = a.split(/[-–—−]/).map(s => s.trim()).filter(Boolean);
 
     // 6. "Тёплый" формат из 3+ сегментов (1-1-1, 11-13-23, 2-2-2кв) или явное "кв"/"квартира" — до квартиры
-    if (segs.length >= 3 || hasFlatKeyword) {
+    if (/^\d+[а-яa-z]?\s*[-–—−]\s*\d+[а-яa-z]?\s*[-–—−]\s*\d+/i.test(a) || hasFlatKeyword) {
       return { type: 'до квартиры', amount: prices.flat, confident: true, source: hasFlatKeyword ? 'kv' : 'pattern-3' };
     }
 
     // 7. Формат из 2 сегментов-чисел (1-3, 11-22, 24-78) — до подъезда
-    if (segs.length === 2 && segs.every(s => /^\d+$/.test(s))) {
+    if (segs.length === 2 && segs.every(s => /^\d+[а-яa-z]?$/.test(s))) {
       return { type: 'до подъезда', amount: prices.under, confident: true, source: 'pattern-2' };
     }
 
@@ -7343,161 +7375,90 @@
     }
   }
 
-  window.parseWA = async () => {
+  function deliveryRates(point) {
+    if (point === 'Ночь') return {under:500,flat:500};
+    return ['ALLEY PUB','LSK CARGO'].includes(point) ? {under:600,flat:900} : {under:150,flat:300};
+  }
+
+  function parseDeliveryMessages(text, defaultPoint, night, book) {
+    const entries = [];
+    const addresses = Array.isArray(book) ? book.filter(row => row?.addr && ['under','flat','other'].includes(row.type)) : [];
+    const date = '\\d{1,2}[./-]\\d{1,2}(?:[./-]\\d{2,4})?';
+    const time = '(\\d{1,2}:\\d{2})(?::\\d{2})?';
+    const header = new RegExp('^\\[?(?:'+date+',?\\s+'+time+'|'+time+'(?:,?\\s+'+date+')?)\\]?\\s*(?:[-–—]\\s*)?');
+    const phonePattern = /(?<!\d)(?:\+?[78][ -]?\(?\d{3}|\(?7\d{2})\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)/g;
+    const pointPattern = /^(?:[fф]\s*[123]|(?:alley|алле?й)(?:\s*(?:pub|паб))?|(?:lsk|лск)(?:\s*(?:cargo|карго))?)(?=$|[\s:,-])/i;
+    let point = defaultPoint, msgTime = '', phone = '', last = null;
+    for (let line of text.replace(/[\u200b-\u200f\ufeff]/g,'').replace(/[\u00a0\u202f]/g,' ').split(/\r?\n/)) {
+      line = line.trim();
+      const stamp = line.match(header);
+      if (stamp) {
+        point = defaultPoint;
+        msgTime = stamp[1] || stamp[2];
+        phone = '';
+        last = null;
+        line = line.slice(stamp[0].length);
+        if (!pointPattern.test(line)) line = line.replace(/^(?!\+?\d|адрес|телефон|тел\.?)[^:]{1,60}:\s*/i,'');
+      }
+      const afterSender = line.replace(/^[^:]{1,60}:\s*/, '');
+      if (!pointPattern.test(line) && pointPattern.test(afterSender)) line = afterSender;
+      const tag = line.match(pointPattern);
+      if (tag) {
+        if (!stamp && last) msgTime = '';
+        const label = tag[0].toUpperCase();
+        point = /^[FФ]/.test(label) ? 'F' + label.slice(-1) : /^[АA]/.test(label) ? 'ALLEY PUB' : 'LSK CARGO';
+        line = line.slice(tag[0].length).replace(/^[\s:,-]+/,'');
+        last = null;
+      }
+      const numbers = [];
+      line = line.replace(phonePattern, value => {
+        numbers.push('+7' + value.replace(/\D/g,'').slice(-10));
+        return ' ';
+      }).replace(/(?:^|\s)(?:телефон|тел\.?|номер|адрес)(?=[:\s]|$)\s*:?|📞|☎️?|📱|📍/gi,' ').replace(/^[\s,;:-]+|[\s,;:.-]+$/g,'').trim();
+      if (numbers.length) {
+        if (!line && last && !last.phone) last.phone = numbers[0];
+        else phone = numbers[0];
+      }
+      if (!line || /^(?:через|забрать|звонить|код|готов|спасибо|ок$|да$|нет$|\d+\s*(?:₸|тг)$)/i.test(line)) continue;
+      if (last && !phone && /^(?:до\s+)?(?:кв\.?|квартир[аы]|подъ?езда?|домофон|этаж)(?:\s|\d|$)/i.test(line)) {
+        last.address += ' ' + line;
+        continue;
+      }
+      last = {point:night ? 'Ночь' : point, msgTime, phone, address:line};
+      entries.push(last);
+      phone = '';
+    }
+    return entries.map(entry => {
+      const detected = detectAddressType(entry.address, deliveryRates(entry.point), addresses);
+      return {...entry, ...detected, ...(night ? {amount:500, confident:true} : {})};
+    });
+  }
+
+  function clearWAResult() {
+    waEntries = [];
+    document.getElementById('waResult').style.display = 'none';
+    document.getElementById('_waEditDialog')?.remove();
+  }
+  for (const id of ['waInput','waPoint','nightMode']) document.getElementById(id).addEventListener('input', clearWAResult);
+
+  window.parseWA = () => {
+    clearWAResult();
     const text = document.getElementById('waInput').value.trim();
     if (!text) return window.showToast('Вставь текст из WhatsApp', 'error');
-
-    const btn = document.querySelector('#tab-wa .card button');
-    const saveBtn = document.getElementById('saveWABtn');
-    if (saveBtn) saveBtn.onclick = window.saveWA;
-    btn.textContent = '⏳ Анализирую...';
-    btn.disabled = true;
-
-    // Если ночной режим — простой парсинг без ИИ
-    if (nightMode) {
-      // Считаем количество строк с адресами (номер дома)
-      const lines = text.split('\n').filter(l => /\d+-\d+/.test(l));
-      waEntries = lines.map(l => ({
-        point: 'Ночь', amount: 500,
-        address: l.trim(), type: 'до подъезда'
-      }));
+    try {
+      waEntries = parseDeliveryMessages(text, document.getElementById('waPoint').value, nightMode, loadCustomAddresses());
       renderWAResult();
-      btn.textContent = '🤖 Разобрать';
-      btn.disabled = false;
-      return;
+    } catch (error) {
+      console.error('Ошибка разбора WhatsApp', error);
+      window.showToast('Не удалось разобрать сообщения. Проверь адреса и повтори.', 'error');
     }
-
-    // Фиксированные цены
-    const POINTS = {
-      'F1':        { under: 150, flat: 300 },
-      'F2':        { under: 150, flat: 300 },
-      'F3':        { under: 150, flat: 300 },
-      'ALLEY PUB': { under: 600, flat: 900 },
-      'LSK CARGO': { under: 600, flat: 900 },
-    };
-
-    // Справочник пользовательских адресов [{ addr, type, price }]
-    const customAddrs = await loadCustomAddressesAsync();
-
-    // Парсим локально без ИИ — по шаблону
-    const entries = [];
-    const clientPhones = []; // собираем телефоны для базы клиентов
-    const rawBlocks = text.split(/(\[\d+\.\d+,\s*\d+:\d+\])/);
-    const blocks = [];
-    if (rawBlocks.length===1) blocks.push({body:text, msgTime:''});
-    for (let i = 1; i < rawBlocks.length; i += 2) {
-      const timeTag = rawBlocks[i]; // [28.03, 17:02]
-      const body = rawBlocks[i+1] || '';
-      const timeMatch = timeTag.match(/(\d+:\d+)/);
-      const msgTime = timeMatch ? timeMatch[1] : '';
-      blocks.push({ body: body.trim(), msgTime });
-    }
-
-    const isPhone = s => {
-      const cleaned = s.trim().replace(/[\s\-\(\)]/g, '');
-      return /^(\+7|8|7)\d{10}$/.test(cleaned) || /^\d{11}$/.test(cleaned);
-    };
-
-    // Убираем телефон из строки, не трогая адрес
-    const stripPhone = s => s
-      .replace(/(?<![0-9])(\+7|8)[\s\-]?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}/g, '')
-      .replace(/(?<![0-9])\+77\d{9}/g, '')
-      .replace(/(?<![0-9])87\d{9}/g, '')
-      .replace(/(?<![0-9])77\d{9}/g, '')
-      .replace(/,\s*$/, '')
-      .trim();
-
-    for (const block of blocks) {
-      const lines = block.body.split('\n').filter(l => l.trim());
-      if (!lines.length) continue;
-      const msgTime = block.msgTime;
-      const pointPattern = /^(?:[^:\n]{1,60}:\s*)?(LSK\s*CARGO|ЛСК\s*КАРГО|LSK|ЛСК|ALLEY(?:\s*PUB)?|АЛЕЙ(?:Я)?(?:\s*ПАБ)?|[FФ]\s*[123])(?=$|[ :–—-])/iu;
-      const pointIndex = lines.findIndex(line => pointPattern.test(line.trim()));
-      if (pointIndex < 0) continue;
-      const firstLine = lines[pointIndex].trim();
-
-      // Ищем телефон в блоке
-      let foundPhone = null;
-      for (const line of lines) {
-        const cleaned = line.trim().replace(/[\s\-\(\)]/g,'');
-        if (/^(\+7|8|7)\d{10}$/.test(cleaned) || /^\d{11}$/.test(cleaned)) {
-          foundPhone = cleaned;
-          break;
-        }
-      }
-
-      // Определяем точку
-      let point = null;
-      const fl = firstLine.match(pointPattern)[1].toUpperCase();
-      if (/LSK\s*CARGO|ЛСК\s*КАРГО|LSK|ЛСК/i.test(fl)) point = 'LSK CARGO';
-      else if (/ALLEY|АЛЕЙ/.test(fl)) point = 'ALLEY PUB';
-      else if (/F\s*3|Ф\s*3/i.test(fl)) point = 'F3';
-      else if (/F\s*2|Ф\s*2/i.test(fl)) point = 'F2';
-      else if (/F\s*1|Ф\s*1/i.test(fl)) point = 'F1';
-      if (!point) continue;
-
-      // Всё что идёт после "F1:" / "ALLEY PUB:" / "LSK CARGO:" — потенциальный адрес
-      let afterColon = firstLine.replace(pointPattern, '').replace(/^[ :–—-]+/u, '').trim();
-      afterColon = stripPhone(afterColon);
-
-      let address = '';
-
-      // 1. Если после двоеточия что-то осталось (не пустое, не просто телефон)
-      if (afterColon && afterColon.length > 1 && !isPhone(afterColon)) {
-        address = afterColon;
-      }
-
-      // 2. Ищем адрес в следующих строках
-      if (!address) {
-        for (const line of [...lines.slice(pointIndex + 1), ...lines.slice(0, pointIndex)]) {
-          const stripped = stripPhone(line).trim();
-          if (!stripped || stripped.length < 2) continue;
-          if (isPhone(stripped)) continue;
-          if (/^(через|забрать|звонить|код|готов|с гаража|не|да$|нет$)/i.test(stripped)) continue;
-          address = stripped;
-          break;
-        }
-      }
-
-      if (!address) continue;
-
-      const prices = POINTS[point] || { under: 150, flat: 300 };
-      const detected = detectAddressType(address, prices, customAddrs);
-
-      entries.push({
-        point, address, msgTime,
-        amount: detected.amount, type: detected.type,
-        confident: detected.confident, source: detected.source
-      });
-      // Связываем телефон с адресом если нашли
-      if (foundPhone) clientPhones.push({ phone: foundPhone, address, point, amount: detected.amount, msgTime });
-    }
-
-    waEntries = entries;
-    // Сохраняем клиентов и историю заказов в Firebase
-    if (clientPhones.length) {
-      const today = (() => { const n=new Date(); if(n.getHours()<3)n.setDate(n.getDate()-1); return new Date(n-n.getTimezoneOffset()*60000).toISOString().split('T')[0]; })();
-      Promise.all(clientPhones.map(p => upsertClient(p.phone, p.address, today, {
-        point: p.point || '',
-        amount: p.amount || 0,
-        time: p.msgTime || ''
-      })))
-        .then(() => window.showToast(`👥 Клиентов обновлено в Firebase: ${clientPhones.length}`, 'success'))
-        .catch(e => console.warn('Clients upsert error:', e.message));
-    }
-    renderWAResult();
-    const uncertain = entries.filter(e => !e.confident).length;
-    if (uncertain > 0) {
-      window.showToast(`⚠️ ${uncertain} адрес(ов) требуют уточнения — нажми ❓`, 'warn');
-    }
-    btn.textContent = '🤖 Разобрать';
-    btn.disabled = false;
   };
 
   function renderWAResult() {
     const result = document.getElementById('waResult');
     const list = document.getElementById('waList');
 
+    document.getElementById('saveWABtn').disabled = !waEntries.length || waEntries.some(e => !e.confident);
     if (!waEntries.length) {
       list.innerHTML = '<div class="muted">Ничего не найдено. Проверь формат текста.</div>';
       result.style.display = 'block';
@@ -7515,8 +7476,8 @@
     list.innerHTML = banner + waEntries.map((e, i) => `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #1a1a1a;${e.confident===false?'background:#1a1500;border-radius:8px;padding-left:8px;padding-right:8px;':''}">
         <div>
-          <div style="font-size:14px;font-weight:600;">${e.point} · ${e.type}${e.confident===false?' <span style="color:#ffd166;">❓</span>':''}</div>
-          <div style="font-size:13px;color:#c0c0c0;margin-top:3px;font-weight:500;">${e.address}</div>
+          <div style="font-size:14px;font-weight:600;">${e.point} · ${esc(e.type)}${e.confident===false?' <span style="color:#ffd166;">❓</span>':''}</div>
+          <div style="font-size:13px;color:#c0c0c0;margin-top:3px;font-weight:500;">${esc(e.address)}</div>
           ${e.msgTime ? `<div style="font-size:11px;color:#888;margin-top:2px;">🕐 ${e.msgTime}</div>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
@@ -7552,7 +7513,7 @@
     div.innerHTML = `
       <div style="background:#1c1c1e;border-radius:16px;padding:20px;width:100%;max-width:340px;border:1px solid #2a2a2a;">
         <div style="font-size:14px;font-weight:700;margin-bottom:4px;">Уточни адрес</div>
-        <div style="font-size:13px;color:#c0c0c0;margin-bottom:14px;">${e.address}</div>
+        <div style="font-size:13px;color:#c0c0c0;margin-bottom:14px;">${esc(e.address)}</div>
         <div style="display:flex;gap:6px;margin-bottom:10px;" id="_waEditTypeRow">
           <button data-t="under" style="flex:1;padding:9px 4px;border-radius:8px;border:2px solid #2a2a2a;background:#1c1c1e;color:#888;font-size:12px;font-weight:600;cursor:pointer;">🏠 Подъезд</button>
           <button data-t="flat" style="flex:1;padding:9px 4px;border-radius:8px;border:2px solid #2a2a2a;background:#1c1c1e;color:#888;font-size:12px;font-weight:600;cursor:pointer;">🏢 Квартира</button>
@@ -7580,35 +7541,49 @@
         b.style.color = active ? colors[t] : '#888';
       });
     };
-    div.querySelectorAll('#_waEditTypeRow button').forEach(b => b.onclick = () => paintType(b.dataset.t));
+    div.querySelectorAll('#_waEditTypeRow button').forEach(b => b.onclick = () => {
+      paintType(b.dataset.t);
+      if (chosen !== 'other') document.getElementById('_waEditAmt').value = deliveryRates(e.point)[chosen];
+    });
     paintType(chosen);
     document.getElementById('_waEditCancel').onclick = () => div.remove();
 
     document.getElementById('_waEditSave').onclick = async () => {
       const amt = Number(document.getElementById('_waEditAmt').value);
-      if (!amt) { document.getElementById('_waEditAmt').style.borderColor = '#ff6b6b'; return; }
+      if (!Number.isFinite(amt) || amt <= 0) { document.getElementById('_waEditAmt').style.borderColor = '#ff6b6b'; return; }
       const typeLabel = { under: 'до подъезда', flat: 'до квартиры', other: 'другое' };
       const learn = document.getElementById('_waEditLearn').checked;
       waEntries[i] = { ...e, amount: amt, type: typeLabel[chosen], confident: true, source: 'manual' };
       div.remove();
+      renderWAResult();
       registerAddressCorrection(e.address, chosen, amt); // считаем повтор независимо от галочки
       if (learn) {
         try { await learnAddress(e.address, chosen, amt); window.showToast('✅ Адрес запомнен на будущее'); }
         catch(err) { console.warn('learnAddress error:', err.message); }
       }
-      renderWAResult();
     };
   };
 
   window.saveWA = async () => {
-    if (!waEntries.length) return;
+    if (!waEntries.length || waEntries.some(e => !e.confident)) return;
+    if (!window.queueMoneyTrackerDelivery) return window.showToast('Загрузка ещё идёт. Повтори сохранение через несколько секунд.', 'warn');
     try {
-      const saved = window.queueMoneyTrackerDelivery(waEntries.map(e => ({
+      const uid = window.fbUser?.uid;
+      const rows = waEntries.map(e => ({
         type:'income', amount:Number(e.amount), categoryName:'Доставка', subcategory:e.point,
         account:'Наличные', date:window.moneyTrackerWorkDate(),
         time:new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),
         comment:e.address, waTime:e.msgTime || '', createdAt:Date.now()
-      })));
+      }));
+      const accepted = new Set();
+      const saved = window.queueMoneyTrackerDelivery(rows, accepted);
+      const confirmed = waEntries.filter((e,i) => accepted.has(rows[i]) && e.phone);
+      if (confirmed.length) (async () => {
+        for (const e of confirmed) {
+          if (window.fbUser?.uid !== uid) break;
+          if (e.phone) await upsertClient(e.phone, e.address, rows[0].date, {point:e.point, amount:e.amount, time:e.msgTime});
+        }
+      })().catch(err => console.warn('Не удалось обновить клиентов', err.message));
       window.showToast(saved ? 'Добавлено на телефоне: '+saved+'. Сверяю с Firebase в фоне.' : 'Эта доставка уже ждёт синхронизации.');
       waEntries = [];
       document.getElementById('waInput').value = '';
@@ -7789,7 +7764,9 @@
   async function upsertClient(phone, address, today, orderDetails = null) {
     if (!phone) return;
     const norm = normalizePhone(phone);
+    const owner = window.fbUser?.uid;
     const clients = await loadClients();
+    if (!owner || owner !== window.fbUser?.uid) return;
     const idx = clients.findIndex(c => c.phone === norm);
 
     const historyEntry = {

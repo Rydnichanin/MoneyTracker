@@ -13,7 +13,7 @@ function client(read,{online=true}={}){
   window:{fbUser:{uid:'demo'}},navigator:{onLine:online},
   document:{getElementById:()=>null},setTimeout:()=>0,clearTimeout(){},
   boundedFirestoreRead:p=>p,showTxSync:(msg='')=>status.push(msg),debouncedRender(){},cacheTxToLocal(){},
-  fbMethods:{query:(_, ...q)=>q,where:(f,o,v)=>[f,o,v],orderBy:(...a)=>a,limit:n=>n,startAfter:d=>d.id,onSnapshot:()=>()=>{},
+  fbMethods:{query:(_, ...q)=>q,where:(f,o,v)=>[f,o,v],orderBy:(...a)=>a,limit:n=>n,startAfter:d=>d.id,onSnapshot:(_query,_options,next)=>{context.snapshot=next;return ()=>{}},
    getDocsFromServer:q=>{reads.push(q);return read(q,reads.length)}}
  };
  vm.createContext(context);vm.runInContext(js.slice(start,end),context);
@@ -53,4 +53,16 @@ test('switching dates supersedes the previous response',async()=>{
  await c.run(today,today);
  old(snap([{id:'stale',date:first}]));await unfinished;
  assert.equal(c.context.window.allTx[0].id,'current');assert.equal(c.context.window._mtPeriodIncomplete,false);
+});
+
+test('a late retry cannot replace newer records from the live listener',async()=>{
+ let complete;
+ const c=client(()=>new Promise(resolve=>complete=resolve));
+ c.context.document.getElementById=id=>id==='btn-today'?{classList:{contains:()=>true}}:null;
+ const retry=c.run(today,today,false);
+ c.context.snapshot(snap([{id:'newest',date:today}]));
+ complete(snap([]));
+ await retry;
+ assert.equal(c.context.window.allTx[0].id,'newest');
+ assert.equal(c.context.window._mtPeriodIncomplete,false);
 });
