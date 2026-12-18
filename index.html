@@ -7216,6 +7216,8 @@
     if (!text) return window.showToast('Вставь текст из WhatsApp', 'error');
 
     const btn = document.querySelector('#tab-wa .card button');
+    const saveBtn = document.getElementById('saveWABtn');
+    if (saveBtn) saveBtn.onclick = window.saveWA;
     btn.textContent = '⏳ Анализирую...';
     btn.disabled = true;
 
@@ -7250,6 +7252,7 @@
     const clientPhones = []; // собираем телефоны для базы клиентов
     const rawBlocks = text.split(/(\[\d+\.\d+,\s*\d+:\d+\])/);
     const blocks = [];
+    if (rawBlocks.length===1) blocks.push({body:text, msgTime:''});
     for (let i = 1; i < rawBlocks.length; i += 2) {
       const timeTag = rawBlocks[i]; // [28.03, 17:02]
       const body = rawBlocks[i+1] || '';
@@ -7276,7 +7279,10 @@
       const lines = block.body.split('\n').filter(l => l.trim());
       if (!lines.length) continue;
       const msgTime = block.msgTime;
-      const firstLine = lines[0].trim();
+      const pointPattern = /^(?:[^:\n]{1,60}:\s*)?(LSK\s*CARGO|ЛСК\s*КАРГО|LSK|ЛСК|ALLEY(?:\s*PUB)?|АЛЕЙ(?:Я)?(?:\s*ПАБ)?|[FФ]\s*[123])(?=$|[ :–—-])/iu;
+      const pointIndex = lines.findIndex(line => pointPattern.test(line.trim()));
+      if (pointIndex < 0) continue;
+      const firstLine = lines[pointIndex].trim();
 
       // Ищем телефон в блоке
       let foundPhone = null;
@@ -7287,11 +7293,10 @@
           break;
         }
       }
-      if (foundPhone) clientPhones.push({ phone: foundPhone, address: '' });
 
       // Определяем точку
       let point = null;
-      const fl = firstLine.toUpperCase();
+      const fl = firstLine.match(pointPattern)[1].toUpperCase();
       if (/LSK\s*CARGO|ЛСК\s*КАРГО|LSK|ЛСК/i.test(fl)) point = 'LSK CARGO';
       else if (/ALLEY|АЛЕЙ/.test(fl)) point = 'ALLEY PUB';
       else if (/F\s*3|Ф\s*3/i.test(fl)) point = 'F3';
@@ -7300,7 +7305,7 @@
       if (!point) continue;
 
       // Всё что идёт после "F1:" / "ALLEY PUB:" / "LSK CARGO:" — потенциальный адрес
-      let afterColon = firstLine.replace(/^.*?(?:LSK\s*CARGO|ЛСК\s*КАРГО|LSK|ЛСК|ALLEY\s*PUB|F\s*[123]|Ф\s*[123])\s*[:\-\s]/i, '').trim();
+      let afterColon = firstLine.replace(pointPattern, '').replace(/^[ :–—-]+/u, '').trim();
       afterColon = stripPhone(afterColon);
 
       let address = '';
@@ -7312,7 +7317,7 @@
 
       // 2. Ищем адрес в следующих строках
       if (!address) {
-        for (const line of lines.slice(1)) {
+        for (const line of [...lines.slice(pointIndex + 1), ...lines.slice(0, pointIndex)]) {
           const stripped = stripPhone(line).trim();
           if (!stripped || stripped.length < 2) continue;
           if (isPhone(stripped)) continue;
@@ -7333,15 +7338,7 @@
         confident: detected.confident, source: detected.source
       });
       // Связываем телефон с адресом если нашли
-      if (foundPhone && address) {
-        const pi = clientPhones.findIndex(p => p.phone === foundPhone);
-        if (pi >= 0) {
-          clientPhones[pi].address = address;
-          clientPhones[pi].point = point;
-          clientPhones[pi].amount = detected.amount;
-          clientPhones[pi].msgTime = msgTime;
-        }
-      }
+      if (foundPhone) clientPhones.push({ phone: foundPhone, address, point, amount: detected.amount, msgTime });
     }
 
     waEntries = entries;
