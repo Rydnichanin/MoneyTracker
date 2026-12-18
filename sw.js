@@ -65,7 +65,22 @@ self.addEventListener('fetch', event => {
   if (BUILD_REV && req.mode === 'navigate' && appEntry) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
-      return (await cache.match(buildIndex)) || fetch(req);
+      const cached = await cache.match(buildIndex);
+      if (!cached) return fetch(req, {cache:'no-store'});
+      // A connected WebView must not keep serving an older shell forever.
+      // Don't replace the installed offline shell with an unverified response.
+      const network = fetch(req, {cache:'no-store'}).then(response =>
+        response.ok && /^text\/html\b/i.test(response.headers.get('content-type') || '') ? response : null
+      ).catch(() => null);
+      let timeout;
+      try {
+        const fresh = await Promise.race([network, new Promise(resolve => {
+          timeout = setTimeout(() => resolve(null), 650);
+        })]);
+        return fresh || cached;
+      } finally {
+        clearTimeout(timeout);
+      }
     })());
     return;
   }
