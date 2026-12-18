@@ -459,10 +459,10 @@
         firestoreReady = Promise.race([loadPromise, timeoutPromise]).then(firestore => {
           clearTimeout(timeoutId);
           const { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
-            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter } = firestore;
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter, runTransaction } = firestore;
           window.fbDB = getFirestore(app);
           window.fbMethods = { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, updateDoc,
-            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter };
+            setDoc, arrayUnion, getDoc, where, getDocs, getDocsFromServer, waitForPendingWrites, limit, startAfter, runTransaction };
         }).catch(error => {
           clearTimeout(timeoutId);
           firestoreReady = null;
@@ -6510,21 +6510,26 @@
     }
   };
 
+  const recurringWorkDate = () => {
+    if (window.moneyTrackerWorkDate) return window.moneyTrackerWorkDate();
+    const now = new Date();
+    if (now.getHours() < 3) now.setDate(now.getDate() - 1);
+    return new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  };
+
   window.renderRecurringBills = () => {
     const el = document.getElementById("recurringBillsContent");
     if (!el) return;
 
     const bills = window.getRecurringBills();
-    const today = new Date();
-    if (today.getHours() < 3) today.setDate(today.getDate() - 1);
-    const todayStr = today.toISOString().split('T')[0];
+    const todayStr = recurringWorkDate();
     const curMonthKey = todayStr.slice(0, 7);
-    const curDay = today.getDate();
+    const curDay = Number(todayStr.slice(8, 10));
 
     const items = bills.map(bill => {
       // Проверяем факт оплаты
       const isPaidInTx = (window.allTx || []).some(t => {
-        if (t.type !== 'expense' || !t.date || !t.date.startsWith(curMonthKey)) return false;
+        if (t.type !== 'expense' || t.isDeleted || t.deletedAt || t._pending || !t.date || !t.date.startsWith(curMonthKey)) return false;
         const sub = (t.subcategory || '').toLowerCase();
         const cat = (t.categoryName || '').toLowerCase();
         const com = (t.comment || '').toLowerCase();
@@ -6583,41 +6588,70 @@
     `;
   };
 
+  const recurringPaymentsInFlight = new Set();
   window.payRecurringBill = async (billId) => {
-    const bills = window.getRecurringBills();
-    const bill = bills.find(b => b.id === billId);
+    const bill = window.getRecurringBills().find(b => b.id === billId);
     if (!bill) return;
-
-    const today = new Date().toISOString().split('T')[0];
+    const { fbDB, fbMethods, fbUser } = window;
+    const uid = fbUser?.uid;
+    const today = recurringWorkDate();
     const curMonthKey = today.slice(0, 7);
-
-    if (!confirm(`Записать расход "${bill.title}" на сумму ${bill.amount.toLocaleString()} ₸?`)) return;
-
-    if (!Array.isArray(bill.paidMonths)) bill.paidMonths = [];
-    if (!bill.paidMonths.includes(curMonthKey)) bill.paidMonths.push(curMonthKey);
-    await window.saveRecurringBills(bills);
-
-    const txData = {
-      type: 'expense',
-      amount: bill.amount,
-      categoryName: bill.categoryName || 'Платежи',
-      subcategory: bill.title,
-      account: (window.ACCOUNTS && window.ACCOUNTS.length) ? window.ACCOUNTS[0].name : '',
-      date: today,
-      time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
-      createdAt: Date.now(),
-      comment: 'Регулярный платёж: ' + bill.title
-    };
-
+    if (!uid || !fbDB || !fbMethods?.runTransaction) {
+      window.showToast('Войдите и дождитесь подключения к Firebase. Расход не добавлен.', 'error');
+      return;
+    }
+    const key = JSON.stringify([uid, billId, curMonthKey]);
+    if (recurringPaymentsInFlight.has(key)) return;
+    if (!confirm(`Записать расход «${bill.title}» на сумму ${bill.amount.toLocaleString()} ₸?`)) return;
+    recurringPaymentsInFlight.add(key);
     try {
-      const { fbDB, fbMethods, fbUser } = window;
-      if (fbDB && fbUser && fbUser.uid) {
-        await fbMethods.addDoc(fbMethods.collection(fbDB, 'users', fbUser.uid, 'transactions'), txData);
+      const userRef = fbMethods.doc(fbDB, 'users', uid);
+      const expenseRef = fbMethods.doc(fbMethods.collection(fbDB, 'users', uid, 'transactions'));
+      const account = window.ACCOUNTS?.[0]?.name || '';
+      const createdAt = Date.now();
+      const time = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+      const result = await fbMethods.runTransaction(fbDB, async change => {
+        if (window.fbUser?.uid !== uid) throw new Error('Аккаунт изменился');
+        const snap = await change.get(userRef);
+        if (window.fbUser?.uid !== uid) throw new Error('Аккаунт изменился');
+        const bills = snap.exists() ? snap.data().recurringBills : null;
+        const current = Array.isArray(bills) ? bills.find(b => b?.id === billId) : null;
+        if (!current) return 'changed';
+        const paidMonths = Array.isArray(current.paidMonths) ? current.paidMonths : [];
+        if (paidMonths.includes(curMonthKey)) return 'already';
+        if (current.title !== bill.title || Number(current.amount) !== Number(bill.amount) ||
+            current.categoryName !== bill.categoryName || !Number.isFinite(Number(current.amount)) || Number(current.amount) <= 0) return 'changed';
+        // The old settings write and the expense must either both commit or both fail.
+        // The random ref is allocated once outside the retryable callback.
+        change.set(expenseRef, {
+          type: 'expense',
+          amount: Number(current.amount),
+          categoryName: current.categoryName || 'Платежи',
+          subcategory: current.title,
+          account, date: today, time, createdAt,
+          comment: 'Плановый платёж: ' + current.title
+        });
+        change.update(userRef, {
+          recurringBills: bills.map(b => b === current ? { ...b, paidMonths: [...paidMonths, curMonthKey] } : b),
+          recurringBillsUpdated: createdAt
+        });
+        return 'paid';
+      });
+      if (window.fbUser?.uid !== uid) return;
+      if (result === 'paid') {
+        window.showToast(`Платёж «${bill.title}» записан (${bill.amount.toLocaleString()} ₸)`);
+        window.dispatchEvent(new Event('moneytracker-records-changed'));
+      } else if (result === 'already') {
+        window.showToast('Платёж за этот месяц уже записан. Повторный расход не добавлен.', 'warn');
+      } else {
+        window.showToast('Платёж изменился или был удалён. Обновите список и проверьте сумму.', 'warn');
       }
-    } catch(e) { console.warn('payRecurringBill Firestore error:', e.message); }
-
-    window.showToast(`✅ Оплачен платёж "${bill.title}" (${bill.amount.toLocaleString()} ₸)`);
-    if (window.render) window.render();
+    } catch (e) {
+      if (window.fbUser?.uid === uid) {
+        console.warn('payRecurringBill Firestore transaction error:', e.message);
+        window.showToast('Firebase не подтвердил платёж. Проверьте связь и попробуйте ещё раз.', 'error');
+      }
+    } finally { recurringPaymentsInFlight.delete(key); }
   };
 
   window.openAddRecurringBillModal = () => {
@@ -6711,11 +6745,9 @@
 
   window.checkCarAndBillsReminders = (forcePush = false) => {
     const alerts = [];
-    const today = new Date();
-    if (today.getHours() < 3) today.setDate(today.getDate() - 1);
-    const todayStr = today.toISOString().split('T')[0];
+    const todayStr = recurringWorkDate();
     const curMonthKey = todayStr.slice(0, 7);
-    const curDay = today.getDate();
+    const curDay = Number(todayStr.slice(8, 10));
 
     // 1. Проверяем ТО и масло
     const maint = window.getCarMaintenanceStatus ? window.getCarMaintenanceStatus() : null;
@@ -6742,7 +6774,7 @@
       const bills = window.getRecurringBills();
       bills.forEach(bill => {
         const isPaidInTx = (window.allTx || []).some(t => {
-          if (t.type !== 'expense' || !t.date || !t.date.startsWith(curMonthKey)) return false;
+          if (t.type !== 'expense' || t.isDeleted || t.deletedAt || t._pending || !t.date || !t.date.startsWith(curMonthKey)) return false;
           const sub = (t.subcategory || '').toLowerCase();
           const cat = (t.categoryName || '').toLowerCase();
           const com = (t.comment || '').toLowerCase();
