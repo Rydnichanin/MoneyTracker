@@ -49,7 +49,8 @@ def patch_priority_loading(body: str) -> str:
       pendingTx.filter(p => p.date === todayForPriority).forEach(tx => merged.set(tx.id, tx));
       return [...merged.values()].sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0));
     };
-    const loadDateRange = async (from, to, useCache = true) => {
+    const loadDateRange = async (from, to, useCache = true, confirmLedger = false) => {
+      const ledgerRevision = window._mtLedgerRevision || 0;
       const key = cacheKey(from, to), request = ++activeRangeRequest;
       const pendingForRange = () => pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to));
       const present = (rows, pending) => {
@@ -99,6 +100,10 @@ def patch_priority_loading(body: str) -> str:
       window.mtStartupProfiler?.stamp('HISTORY_QUERY_END');
       if (!isCurrent()) return;
       const rows = [...merged.values()];
+      if (confirmLedger && from === '0000-01-01' && to === '9999-12-31' &&
+          ledgerRevision === (window._mtLedgerRevision || 0)) {
+        window._mtAccountLedger = {uid, rows: rows.map(tx => ({...tx})), loadedAt: Date.now()};
+      }
       present(rows, false);
       showTxSync();
       if (from === todayForPriority && to === from) todayTx = rows;
@@ -110,7 +115,7 @@ def patch_priority_loading(body: str) -> str:
         return loadDateRange(todayForPriority, todayForPriority, false).then(() => render());
       const from = document.getElementById('fromDate').value || '0000-01-01';
       const to = document.getElementById('toDate').value || '9999-12-31';
-      return loadDateRange(from, to, false).then(() => {
+      return loadDateRange(from, to, false, document.getElementById('btn-all')?.classList.contains('active')).then(() => {
         if (window.fbUser?.uid === uid) render();
       });
     };
@@ -121,6 +126,7 @@ def patch_priority_loading(body: str) -> str:
       activeRangeRequest++;
       delete window.refreshTransactions;
       delete window._mtPeriodIncomplete;
+      if (window._mtAccountLedger?.uid === uid) delete window._mtAccountLedger;
       window.removeEventListener?.('moneytracker-records-changed', invalidateRanges);
     });
     const todayQuery = fbMethods.query(txRef, fbMethods.where("date", "==", todayForPriority), fbMethods.orderBy("date", "desc"));
@@ -136,6 +142,13 @@ def patch_priority_loading(body: str) -> str:
       const todayRows = getTodayRows();
       cacheTxToLocal(todayRows, [todayForPriority]);
       const signature = JSON.stringify(freshToday);
+      const ledger = window._mtAccountLedger;
+      if (ledger?.uid === uid && !ledger.stale) {
+        const sameDay = ledger.rows.filter(tx => tx.date === todayForPriority);
+        // Compare accounting data only; listener and paged query can order rows differently.
+        const totals = rows => JSON.stringify(calculateAccountLedger([], rows).sort(([a], [b]) => a.localeCompare(b)));
+        if (totals(sameDay) !== totals(freshToday)) invalidateAccountLedger();
+      }
       if (signature !== todaySignature) {
         todaySignature = signature;
         for (const key of currentRangeCache.keys()) {
@@ -177,7 +190,7 @@ def patch_priority_loading(body: str) -> str:
         window.mtStartupProfiler?.stamp('TODAY_RENDER_READY', `records=${allTx.length}`); return;
       }
       if (mode === 'yesterday') { const y=f.value; loadDateRange(y,y).then(()=>render()).catch(e=>{console.warn('[Priority] Yesterday load failed:',e.message);render();}); return; }
-      if (mode === 'all') { loadDateRange('0000-01-01','9999-12-31',false).then(()=>render()).catch(e=>{console.warn('[Priority] Full history load failed:',e.message);render();}); return; }
+      if (mode === 'all') { loadDateRange('0000-01-01','9999-12-31',false,true).then(()=>render()).catch(e=>{console.warn('[Priority] Full history load failed:',e.message);render();}); return; }
       if (mode === 'custom') { const from=f.value, to=t.value||from; if(!from){render();return;} loadDateRange(from,to).then(()=>render()).catch(e=>{console.warn('[Priority] Custom range load failed:',e.message);render();}); return; }
       render();'''
     if old in body: body=body.replace(old,new,1)

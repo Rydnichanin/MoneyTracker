@@ -2393,6 +2393,7 @@
     try { localStorage.setItem(userCacheKey(CACHE_SETTINGS_KEY), JSON.stringify({ DEFAULTS, ACCOUNTS })); } catch(e) {}
   }
   function cacheTxToLocal(entries = allTx, clearDays = []) {
+    if (!clearDays.length) invalidateAccountLedger();
     try {
       const key = userCacheKey(CACHE_TX_KEY);
       const previous = JSON.parse(localStorage.getItem(key) || '[]');
@@ -3201,6 +3202,7 @@
           document.getElementById("transferDate").value === date) {
         document.getElementById("transferAmount").value = "";
       }
+      invalidateAccountLedger();
       window.showToast(`Переведено ${amt.toLocaleString()} ₸`);
     } catch(e) {
       window.showToast('⚠️ Не удалось выполнить перевод. ' + window.firebaseErrorRu(e), 'error');
@@ -3228,6 +3230,51 @@
     } finally {
       _transactionRenderInProgress = false;
     }
+  }
+
+  function calculateAccountLedger(accounts, rows) {
+    const balances = new Map(accounts.map(a => [a.name, Number(a.initialBalance) || 0]));
+    const validAccount = name => name && name !== 'undefined' && name !== 'Счет не выбран';
+    const adjust = (name, delta) => {
+      if (validAccount(name)) balances.set(name, (balances.get(name) || 0) + delta);
+    };
+    for (const tx of rows) {
+      if (tx.isDeleted || tx.deletedAt || tx._pending) continue;
+      const amount = Number(tx.amount);
+      if (!Number.isFinite(amount)) continue;
+      if (tx.type === 'transfer') {
+        adjust(tx.fromAccount, -amount);
+        adjust(tx.toAccount, amount);
+      } else if (tx.type === 'income' || tx.type === 'expense') {
+        adjust(tx.account, tx.type === 'income' ? amount : -amount);
+      }
+    }
+    return [...balances.entries()].filter(([name]) => validAccount(name));
+  }
+  function renderAccountBalances() {
+    const el = document.getElementById('accountBalances');
+    if (!el) return;
+    const ledger = window._mtAccountLedger;
+    const uid = window.fbUser?.uid;
+    if (!uid || ledger?.uid !== uid || ledger.stale) {
+      el.innerHTML = '<span class="muted">' +
+        (uid && ledger?.uid === uid && ledger.stale ? 'Остатки изменились, нужна сверка. ' : 'Остатки по счетам ещё не сверены. ') +
+        '</span><button type="button" class="period-btn" onclick="document.getElementById(&quot;btn-all&quot;).click()">Загрузить остатки за всё время</button>';
+      return;
+    }
+    const chips = calculateAccountLedger(ACCOUNTS, ledger.rows)
+      .map(([name, amount]) => '<div class="acc-chip">' + esc(name) + ': <b style="color:' +
+        (amount >= 0 ? '#65d48b' : '#ff6b6b') + '">' + amount.toLocaleString() + ' ₸</b></div>').join('');
+    const timestamp = new Date(ledger.loadedAt).toLocaleString('ru-RU');
+    el.innerHTML = chips + '<small class="muted">Сверено: ' + timestamp + '</small>';
+  }
+
+  function invalidateAccountLedger() {
+    window._mtLedgerRevision = (window._mtLedgerRevision || 0) + 1;
+    const ledger = window._mtAccountLedger;
+    if (!ledger || ledger.uid !== window.fbUser?.uid || ledger.stale) return;
+    ledger.stale = true;
+    renderAccountBalances();
   }
 
   function renderTransactionView() {
@@ -3312,19 +3359,7 @@
     // что-то упадёт, список выше всё равно уже отрисован и виден. ──
     try {
 
-    const accs={};
-    ACCOUNTS.forEach(a=>{accs[a.name]=Number(a.initialBalance)||0;});
-    allTx.forEach(t=>{
-      if (t.isDeleted || t.deletedAt) return;
-      if(t.type==='transfer'){if(accs[t.fromAccount]!==undefined)accs[t.fromAccount]-=t.amount;if(accs[t.toAccount]!==undefined)accs[t.toAccount]+=t.amount;return;}
-      const acc=t.account&&t.account!=='undefined'&&t.account!==''&&t.account!=='Счет не выбран'?t.account:null;
-      if(!acc)return; if(accs[acc]===undefined)accs[acc]=0;
-      accs[acc]+=(t.type==='income'?t.amount:-t.amount);
-    });
-
-    document.getElementById("accountBalances").innerHTML=Object.entries(accs)
-      .filter(([n])=>n&&n!=='undefined'&&n!=='Счет не выбран')
-      .map(([n,v])=>`<div class="acc-chip">${n}: <b style="color:${v>=0?'#65d48b':'#ff6b6b'}">${v.toLocaleString()} ₸</b></div>`).join("");
+    renderAccountBalances();
 
     const gasP=inc>0?((gas/inc)*100).toFixed(1):0;
     const gasTextEl = document.getElementById("gasText");
@@ -7135,6 +7170,7 @@
         cacheTxToLocal();
       }
       if (document.getElementById('_editDialog') === dialog) dialog.remove();
+      invalidateAccountLedger();
       window.showToast(isLocal ? '✓ Изменено локально' : '✓ Изменения сохранены');
     } catch(e) {
       window.showToast('Ошибка сохранения на сервер: ' + (e.message || e), 'error');

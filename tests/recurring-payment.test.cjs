@@ -80,4 +80,3 @@ test('backup work date honors the 03:00 cutoff on the first of a month',async()=
  assert.equal(files.filter(s=>s.includes('t.isDeleted || t.deletedAt || t._pending || !t.date')).length,1);
  assert.equal((js.match(/t\.isDeleted \|\| t\.deletedAt \|\| t\._pending \|\| !t\.date/g)||[]).length,2);
 });
-
