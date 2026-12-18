@@ -4,7 +4,7 @@ const cut=(a,b)=>{const i=index.indexOf(a),j=index.indexOf(b,i+1);assert(i>=0&&j
 function setup(value) {
  const history=[], warnings=[], button={disabled:false};
  const window={showToast:msg=>warnings.push(msg),fbUser:{uid:"test"},moneyTrackerWorkDate:()=>"2026-12-17",queueMoneyTrackerDelivery(rows,accepted){rows.forEach(r=>accepted.add(r));return rows.length}};
- const fields={waInput:{value,addEventListener(){}},waPoint:{value:"F1",addEventListener(){}},nightMode:{addEventListener(){}},waResult:{style:{}},saveWABtn:{}};
+ const fields={waInput:{value,addEventListener(){}},nightMode:{addEventListener(){}},waResult:{style:{}},saveWABtn:{}};
  const context=vm.createContext({
    window, nightMode:false, waEntries:[], renderWAResult(){},loadCustomAddresses:()=>[],
    localStorage:{getItem:()=>null},
@@ -37,15 +37,16 @@ test('single message without timestamp parses locally and ignores accompanying p
 });
 test('loading optional AI must not overwrite local parser or save, even if credentials are missing',async()=>{
  const parse=async()=>{calls++};let calls=0;
- const save=()=>{};
+ let saved=0;const save=()=>{saved++};
  const window={parseWA:parse,saveWA:save};
  const btn={};
  vm.runInNewContext(fs.readFileSync('ai_parser.js','utf8'),{
-   window,localStorage:{getItem:()=>null}, document:{getElementById:k=>k==='waInput'?{value:'F1 1-2-1п'}:null,querySelector:()=>btn},
+   window,localStorage:{getItem:()=>null}, document:{getElementById(){throw Error('AI alias accessed the old UI')},querySelector:()=>btn},
    console:{warn(){}},fetch(){throw Error('Unexpected external call')}
  });
  assert.equal(window.parseWA,parse);
  assert.equal(window.saveWA,save);
  await window.parseWAWithAI();
  assert.equal(calls,1);
+ await window.saveWAWithAI();assert.equal(saved,1);
 });

@@ -1395,14 +1395,10 @@
           <span>⚙️ Настройки цен</span>
           <span style="color:#444;font-size:11px;" id="pricesSummary">F1/F2/F3: 150/300 ₸</span>
         </button>
-        <label for="waPoint">Если точка не указана в сообщении</label>
-        <select id="waPoint" style="margin:6px 0 10px">
-          <option>F1</option><option>F2</option><option>F3</option><option>ALLEY PUB</option><option>LSK CARGO</option>
-        </select>
         <textarea id="waInput" placeholder="Вставь сообщения из WhatsApp сюда..." 
           style="width:100%;height:140px;padding:12px;border-radius:10px;border:1px solid #222;background:#1a1a1a;color:#fff;font-size:14px;resize:none;box-sizing:border-box;outline:none;font-family:-apple-system,sans-serif;"></textarea>
         
-        <button onclick="parseWA()" style="width:100%;padding:14px;border-radius:12px;border:none;background:#65d48b;color:#000;font-size:15px;font-weight:bold;cursor:pointer;margin-top:8px;">
+        <button id="waParseBtn" onclick="parseWA()" style="width:100%;padding:14px;border-radius:12px;border:none;background:#65d48b;color:#000;font-size:15px;font-weight:bold;cursor:pointer;margin-top:8px;">
           🤖 Разобрать
         </button>
       </div>
@@ -7380,7 +7376,7 @@
     return ['ALLEY PUB','LSK CARGO'].includes(point) ? {under:600,flat:900} : {under:150,flat:300};
   }
 
-  function parseDeliveryMessages(text, defaultPoint, night, book) {
+  function parseDeliveryMessages(text, night, book) {
     const entries = [];
     const addresses = Array.isArray(book) ? book.filter(row => row?.addr && ['under','flat','other'].includes(row.type)) : [];
     const date = '\\d{1,2}[./-]\\d{1,2}(?:[./-]\\d{2,4})?';
@@ -7388,12 +7384,12 @@
     const header = new RegExp('^\\[?(?:'+date+',?\\s+'+time+'|'+time+'(?:,?\\s+'+date+')?)\\]?\\s*(?:[-–—]\\s*)?');
     const phonePattern = /(?<!\d)(?:\+?[78][ -]?\(?\d{3}|\(?7\d{2})\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)/g;
     const pointPattern = /^(?:[fф]\s*[123]|(?:alley|алле?й)(?:\s*(?:pub|паб))?|(?:lsk|лск)(?:\s*(?:cargo|карго))?)(?=$|[\s:,-])/i;
-    let point = defaultPoint, msgTime = '', phone = '', last = null;
+    let point = '', msgTime = '', phone = '', last = null;
     for (let line of text.replace(/[\u200b-\u200f\ufeff]/g,'').replace(/[\u00a0\u202f]/g,' ').split(/\r?\n/)) {
       line = line.trim();
       const stamp = line.match(header);
       if (stamp) {
-        point = defaultPoint;
+        point = '';
         msgTime = stamp[1] || stamp[2];
         phone = '';
         last = null;
@@ -7420,6 +7416,8 @@
         else phone = numbers[0];
       }
       if (!line || /^(?:через|забрать|звонить|код|готов|спасибо|ок$|да$|нет$|\d+\s*(?:₸|тг)$)/i.test(line)) continue;
+      if (!night && !point) continue;
+      if (!/[\p{L}\p{N}]/u.test(line) || /^(?:[78][\d\s().+-]{9,}|нет адреса|адрес не указан|не указано)$/iu.test(line)) continue;
       if (last && !phone && /^(?:до\s+)?(?:кв\.?|квартир[аы]|подъ?езда?|домофон|этаж)(?:\s|\d|$)/i.test(line)) {
         last.address += ' ' + line;
         continue;
@@ -7439,14 +7437,14 @@
     document.getElementById('waResult').style.display = 'none';
     document.getElementById('_waEditDialog')?.remove();
   }
-  for (const id of ['waInput','waPoint','nightMode']) document.getElementById(id).addEventListener('input', clearWAResult);
+  for (const id of ['waInput','nightMode']) document.getElementById(id).addEventListener('input', clearWAResult);
 
   window.parseWA = () => {
     clearWAResult();
     const text = document.getElementById('waInput').value.trim();
     if (!text) return window.showToast('Вставь текст из WhatsApp', 'error');
     try {
-      waEntries = parseDeliveryMessages(text, document.getElementById('waPoint').value, nightMode, loadCustomAddresses());
+      waEntries = parseDeliveryMessages(text, nightMode, loadCustomAddresses());
       renderWAResult();
     } catch (error) {
       console.error('Ошибка разбора WhatsApp', error);
