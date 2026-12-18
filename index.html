@@ -1192,6 +1192,7 @@
             🔍 Фильтр / Все записи
           </button>
         </div>
+        <div id="waSyncState" role="status" aria-live="polite" style="padding:0 14px;color:#888;font-size:12px;" hidden></div>
         <div id="txSyncState" role="status" aria-live="polite" style="padding:0 14px;color:#888;font-size:12px;" hidden></div>
         <div id="list" style="padding:0 14px 14px;"><div class="muted">Нет записей</div></div>
       </div>
@@ -2503,6 +2504,8 @@
     // Кэш читается только после получения UID, чтобы не смешивать записи разных аккаунтов.
     try { loadCachedDataInstant(uid); } catch(e) { console.warn('Локальный кэш недоступен:', e.message); }
     startupCachedTx = allTx.slice();
+    window._mtTodayConfirmed = false;
+    window._mtPeriodIncomplete = true;
     const syncState = document.getElementById('txSyncState');
     const showTxSync = (text = '') => {
       if (window.fbUser?.uid !== uid || !syncState) return;
@@ -2943,6 +2946,28 @@
       return true;
     };
     let syncingWA = false;
+    let waRetryTimer, waWriteNotice, waRetryDelay = 3000, waSyncClosed = false;
+    const showWASync = (message = '') => {
+      if (waSyncClosed || window.fbUser?.uid !== uid) return;
+      const banner = typeof document === 'undefined' ? null : document.getElementById('waSyncState');
+      if (banner) { banner.textContent = message; banner.hidden = !message; }
+    };
+    // Time out only readiness/read operations. Once handed to Firestore, keep
+    // the id in flight until its original promise settles (no duplicate writes).
+    const boundedFirestoreRead = (promise, ms = 8000) => {
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error('Firebase не ответил вовремя'), {code:'mt-timeout'})), ms);
+      });
+      return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    };
+    appCleanupHandlers.push(() => {
+      waSyncClosed = true;
+      clearTimeout(waRetryTimer);
+      clearTimeout(waWriteNotice);
+      const banner = document.getElementById('waSyncState');
+      if (banner) { banner.textContent = ''; banner.hidden = true; }
+    });
     const savePending = (entry) => {
       const { id, _pending, ...data } = entry;
       return fbMethods.setDoc(fbMethods.doc(txRef, id), data).then(() => settlePendingTx(id, data));
@@ -2958,21 +2983,25 @@
       syncPendingWA();
     };
     async function syncPendingWA() {
-      if (syncingWA || !pendingTx.some(isWA) || navigator.onLine === false || window.fbUser?.uid !== uid) return;
+      if (waSyncClosed || syncingWA || window.fbUser?.uid !== uid) return;
+      if (!pendingTx.some(isWA)) { showWASync(); return; }
+      if (navigator.onLine === false) { showWASync('Доставки сохранены на устройстве. Жду интернет.'); return; }
+      clearTimeout(waRetryTimer);
       syncingWA = true;
+      showWASync('Доставки сохранены на устройстве. Проверяю дубликаты в Firebase…');
       try {
-        await fbMethods.waitForPendingWrites(fbDB);
+        await boundedFirestoreRead(fbMethods.waitForPendingWrites(fbDB));
         const byDay = new Map();
         for (const entry of [...pendingTx].filter(isWA)) {
-          if (window.fbUser?.uid !== uid) return;
+          if (waSyncClosed || window.fbUser?.uid !== uid) return;
           if (!pendingTx.some(p => p.id === entry.id)) continue;
           if (!byDay.has(entry.date)) {
-            const fresh = await fbMethods.getDocsFromServer(fbMethods.query(txRef, fbMethods.where('date', '==', entry.date)));
+            const fresh = await boundedFirestoreRead(fbMethods.getDocsFromServer(fbMethods.query(txRef, fbMethods.where('date', '==', entry.date))));
             const rows = [];
             fresh.forEach(d => rows.push({ ...d.data(), id: d.id }));
             byDay.set(entry.date, rows);
           }
-          if (window.fbUser?.uid !== uid) return;
+          if (waSyncClosed || window.fbUser?.uid !== uid) return;
           if (!pendingTx.some(p => p.id === entry.id)) continue;
           const rows = byDay.get(entry.date);
           const alreadySaved = rows.find(tx => tx.id === entry.id);
@@ -2983,15 +3012,24 @@
             window.showToast('Такая доставка уже есть. Повтор не добавлен.', 'warn');
           } else {
             inFlightTx.add(entry.id);
+            waWriteNotice = setTimeout(() => showWASync('Доставка сохранена на устройстве. Firebase ещё не подтвердил запись.'), 8000);
             try { await savePending(entry); rows.push(entry); }
-            finally { inFlightTx.delete(entry.id); }
+            finally { clearTimeout(waWriteNotice); inFlightTx.delete(entry.id); }
           }
         }
-        if (pendingTx.some(isWA)) setTimeout(syncPendingWA, 0);
+        waRetryDelay = 3000;
+        if (pendingTx.some(isWA)) waRetryTimer = setTimeout(syncPendingWA, 0);
+        else showWASync();
       } catch(err) {
+        if (waSyncClosed || window.fbUser?.uid !== uid) return;
         console.warn('Доставка ждёт синхронизации:', err.message);
         if (['permission-denied','unauthenticated','invalid-argument'].includes(err.code)) {
+          showWASync('Firebase отклонил запрос. Доставка осталась на устройстве.');
           window.showToast('Доставка осталась на устройстве. Firebase не подтвердил запись.', 'warn');
+        } else {
+          showWASync('Firebase не ответил. Доставки на устройстве, повторю синхронизацию.');
+          waRetryTimer = setTimeout(syncPendingWA, waRetryDelay);
+          waRetryDelay = Math.min(waRetryDelay * 2, 30000);
         }
       } finally { syncingWA = false; }
     }
@@ -3227,9 +3265,10 @@
       }
     });
 
-    document.getElementById("balance").textContent=(inc-exp).toLocaleString()+" ₸";
-    document.getElementById("totalIncome").textContent=inc.toLocaleString()+" ₸";
-    document.getElementById("totalExpense").textContent=exp.toLocaleString()+" ₸";
+    const totalsLoading = window._mtPeriodIncomplete === true;
+    document.getElementById("balance").textContent=totalsLoading ? "—" : (inc-exp).toLocaleString()+" ₸";
+    document.getElementById("totalIncome").textContent=totalsLoading ? "—" : inc.toLocaleString()+" ₸";
+    document.getElementById("totalExpense").textContent=totalsLoading ? "—" : exp.toLocaleString()+" ₸";
 
     // ── Список записей рендерим СРАЗУ, до статистики/аналитики ────
     // (если ниже в статистике вылетит ошибка — список всё равно уже
@@ -3248,7 +3287,7 @@
       }
       if(t.type==='transfer')return`<div class="hist-item"${pendingStyle}><div><b style="color:#ffd166;">↔ ${t.amount.toLocaleString()} ₸</b>${pendingTag}<br><small class="muted">${ts} | ${esc(t.fromAccount)} → ${esc(t.toAccount)}</small></div><div style="display:flex;gap:4px;"><button class="hist-del" onclick="deleteTx('${t.id}')">✕</button></div></div>`;
       return`<div class="hist-item"${pendingStyle}><div><b class="${t.type==='income'?'pos':'neg'}">${t.amount.toLocaleString()} ₸</b>${pendingTag}${fuelTag}<br><small class="muted">${ts} | ${esc(t.subcategory||t.categoryName)}${acc}</small>${t.comment?`<div style="color:#65d48b;font-size:11px;margin-top:2px;">📝 ${esc(t.comment)}</div>`:''}</div><div style="display:flex;gap:4px;"><button onclick="editTx('${t.id}')" style="background:none;border:none;color:#ffd166;padding:8px;cursor:pointer;font-size:15px;opacity:0.8;">✏️</button><button class="hist-del" onclick="deleteTx('${t.id}')">✕</button></div></div>`;
-    }).join("")||'<div class="muted">Нет записей</div>';
+    }).join("")||(totalsLoading ? '<div class="muted">История периода пока не загружена</div>' : '<div class="muted">Нет записей</div>');
 
     if (hasMore) {
       document.getElementById("list").innerHTML += `

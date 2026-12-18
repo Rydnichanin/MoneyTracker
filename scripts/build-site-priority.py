@@ -41,7 +41,8 @@ def patch_priority_loading(body: str) -> str:
     const startupLocalTx = [...(startupCachedTx || allTx || [])];
     let todayTx = startupLocalTx.filter(tx => tx.date === todayForPriority);
     let activeRangeRequest = 0;
-    let currentRangeCache = new Map();
+    const currentRangeCache = new Map();
+    let todaySignature;
     const cacheKey = (from, to) => `${from || ''}:${to || ''}`;
     const getTodayRows = () => {
       const merged = new Map(todayTx.map(tx => [tx.id, tx]));
@@ -50,12 +51,24 @@ def patch_priority_loading(body: str) -> str:
     };
     const loadDateRange = async (from, to, useCache = true) => {
       const key = cacheKey(from, to), request = ++activeRangeRequest;
-      if (useCache && currentRangeCache.has(key)) {
-        allTx = currentRangeCache.get(key).slice(); window.allTx = allTx; debouncedRender(); return;
+      const pendingForRange = () => pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to));
+      const present = (rows, pending) => {
+        window._mtPeriodIncomplete = pending;
+        const visible = new Map(rows.map(tx => [tx.id, tx]));
+        pendingForRange().forEach(tx => visible.set(tx.id, tx));
+        allTx = [...visible.values()]; window.allTx = allTx;
+      };
+      const cached = currentRangeCache.get(key);
+      if (useCache && cached && Date.now() - cached.loadedAt < 15000) {
+        present(cached.rows, false); showTxSync(); debouncedRender(); return;
       }
-      const cachedRange = startupLocalTx.filter(tx => tx.date >= from && (!to || tx.date <= to));
-      if (cachedRange.length && !allTx.length) {
-        allTx=cachedRange; window.allTx=allTx; debouncedRender();
+      const cachedRange = cached?.rows || startupLocalTx.filter(tx => tx.date >= from && (!to || tx.date <= to) && !tx._pending);
+      const isCurrent = () => request === activeRangeRequest && window.fbUser?.uid === uid;
+      present(cachedRange, true);
+      debouncedRender();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        showTxSync('Нет интернета. Показаны сохранённые записи; итоги недоступны. Когда сеть появится, выберите период ещё раз.');
+        return;
       }
       const constraints = [fbMethods.where("date", ">=", from)];
       if (to) constraints.push(fbMethods.where("date", "<=", to));
@@ -67,25 +80,30 @@ def patch_priority_loading(body: str) -> str:
         do {
           showTxSync('Загружаю историю… Получено записей: ' + merged.size);
           const page = cursor ? [fbMethods.startAfter(cursor)] : [];
-          const snap = await fbMethods.getDocsFromServer(fbMethods.query(txRef, ...constraints, ...page, fbMethods.limit(250)));
-          if (request !== activeRangeRequest || window.fbUser?.uid !== uid) return;
+          const query = fbMethods.query(txRef, ...constraints, ...page, fbMethods.limit(250));
+          const snap = await boundedFirestoreRead(fbMethods.getDocsFromServer(query));
+          if (!isCurrent()) return;
           snap.forEach(d => merged.set(d.id, {...d.data(), id:d.id}));
           if (snap.size < 250) break;
           cursor = snap.docs[snap.size - 1];
         } while (cursor);
-        showTxSync();
       } catch (error) {
-        if (request === activeRangeRequest && window.fbUser?.uid === uid)
-          showTxSync('История загружена не полностью. Повторите выбор периода.');
+        if (isCurrent()) {
+          // Confirmed rows already fetched remain usable, but not a final total.
+          if (merged.size) present([...merged.values()], true);
+          showTxSync('История загружена не полностью. Нажмите на этот период ещё раз, чтобы повторить.');
+          debouncedRender();
+        }
         return;
       }
       window.mtStartupProfiler?.stamp('HISTORY_QUERY_END');
-      if (request !== activeRangeRequest || window.fbUser?.uid !== uid) return;
-      pendingTx.filter(tx => tx.date >= from && (!to || tx.date <= to)).forEach(tx => merged.set(tx.id, tx));
-      allTx = [...merged.values()]; window.allTx = allTx;
-      if (from === todayForPriority && to === from) todayTx = allTx.filter(tx => !tx._pending);
-      currentRangeCache.clear();
-      currentRangeCache.set(key, allTx.slice());
+      if (!isCurrent()) return;
+      const rows = [...merged.values()];
+      present(rows, false);
+      showTxSync();
+      if (from === todayForPriority && to === from) todayTx = rows;
+      if (currentRangeCache.size >= 4) currentRangeCache.clear();
+      currentRangeCache.set(key, {rows, loadedAt: Date.now()});
     };
     window.refreshTransactions = () => {
       if (document.getElementById('btn-today')?.classList.contains('active'))
@@ -97,30 +115,53 @@ def patch_priority_loading(body: str) -> str:
       });
     };
     window.onCustomDate = () => { _txRenderLimit = 60; window.refreshTransactions(); };
-    appCleanupHandlers.push(() => { activeRangeRequest++; delete window.refreshTransactions; });
+    const invalidateRanges = () => currentRangeCache.clear();
+    window.addEventListener?.('moneytracker-records-changed', invalidateRanges);
+    appCleanupHandlers.push(() => {
+      activeRangeRequest++;
+      delete window.refreshTransactions;
+      delete window._mtPeriodIncomplete;
+      window.removeEventListener?.('moneytracker-records-changed', invalidateRanges);
+    });
     const todayQuery = fbMethods.query(txRef, fbMethods.where("date", "==", todayForPriority), fbMethods.orderBy("date", "desc"));
     window.mtStartupProfiler?.stamp('TODAY_QUERY_START', todayForPriority);
+    const todayNotice = setTimeout(() => {
+      if (document.getElementById('btn-today')?.classList.contains('active') && !window._mtTodayConfirmed)
+        showTxSync('Firebase пока не ответил. Если есть сохранённые записи, они показаны; синхронизация продолжается.');
+    }, 8000);
     const stopTransactionsListener = fbMethods.onSnapshot(todayQuery, {includeMetadataChanges:true}, (snap) => {
       if (window.fbUser?.uid !== uid || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites) return;
       const freshToday=[]; snap.forEach(d=>freshToday.push({id:d.id,...d.data()}));
       todayTx = freshToday;
       const todayRows = getTodayRows();
       cacheTxToLocal(todayRows, [todayForPriority]);
-      currentRangeCache.clear();
+      const signature = JSON.stringify(freshToday);
+      if (signature !== todaySignature) {
+        todaySignature = signature;
+        for (const key of currentRangeCache.keys()) {
+          const [from, to] = key.split(':');
+          if (from <= todayForPriority && (!to || to >= todayForPriority)) currentRangeCache.delete(key);
+        }
+      }
+      window._mtTodayConfirmed = true;
       window._fbDataArrived = true;
       window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_RECEIVED', `records=${todayRows.length}`);
+      clearTimeout(todayNotice);
       if (document.getElementById('btn-today')?.classList.contains('active')) {
+        window._mtPeriodIncomplete = false;
         showTxSync();
         allTx = todayRows; window.allTx = allTx; debouncedRender();
         if (document.getElementById('historySheet')?.classList.contains('open')) window.runRenderTaskSafely?.('история', renderHistorySheet);
       }
     }, (error) => {
-      showTxSync('Не удалось обновить данные. Сохранённые записи остаются на устройстве.');
+      clearTimeout(todayNotice);
+      if (window.fbUser?.uid !== uid) return;
+      if (document.getElementById('btn-today')?.classList.contains('active')) showTxSync('Не удалось обновить данные. Сохранённые записи остаются на устройстве.');
       window.mtStartupProfiler?.stamp('TODAY_SNAPSHOT_ERROR', error.message);
       console.error('[Priority] Today data failed to load:', error);
       window.showToast('⚠️ ' + (window.firebaseErrorRu ? window.firebaseErrorRu(error) : 'Firebase не выполнил запрос. Проверьте интернет и попробуйте ещё раз.'), 'error');
     });'''
-    replacement += '\n    appCleanupHandlers.push(stopTransactionsListener);'
+    replacement += '\n    appCleanupHandlers.push(() => { clearTimeout(todayNotice); stopTransactionsListener(); });'
     body=body[:start] + replacement + "\n\n" + body[end:]
     old='''      } else { f.value=""; t.value=""; dateRow.style.display='none'; }
       render();'''
@@ -129,7 +170,9 @@ def patch_priority_loading(body: str) -> str:
         let todayRows;
         try { activeRangeRequest++; todayRows = getTodayRows(); } catch (_) { /* Called before listener initialization. */ }
         if (!Array.isArray(todayRows)) todayRows = (allTx || []).filter(tx => tx.date === getToday());
-        if (window._fbDataArrived) showTxSync();
+        window._mtPeriodIncomplete = !window._mtTodayConfirmed;
+        if (window._mtTodayConfirmed) showTxSync();
+        else showTxSync('Показаны сохранённые записи за сегодня. Сверяю с Firebase…');
         allTx=todayRows.slice(); window.allTx=allTx; render();
         window.mtStartupProfiler?.stamp('TODAY_RENDER_READY', `records=${allTx.length}`); return;
       }

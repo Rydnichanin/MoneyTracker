@@ -56,6 +56,16 @@ test('auth and live backends bypass app caching; only version-pinned SDK is cach
  await h.request(sdk);const count=h.used.length;h.fail(()=>true);await h.request(sdk);a.equal(h.used.length,count);
  await h.request(base+'version.json');a.equal(h.used.at(-1).cache,'no-store');
 });
+test('the same-origin Firebase mirror caches the pinned SDK collection and serves it offline',async()=>{
+ const h=boot();await h.install();
+ const sdks=['app','auth','firestore'].map(name=>base+'js/vendor/firebase/10.7.1/firebase-'+name+'.js');
+ for(const sdk of sdks) a.equal((await h.request(sdk)).url,sdk);
+ const count=h.used.length;
+ h.fail(()=>true);
+ for(const sdk of sdks) a.equal((await h.request(sdk)).url,sdk);
+ a.equal(h.used.length,count);
+ a.equal(h.request(base+'js/vendor/firebase/10.7.2/firebase-app.js'),undefined);
+});
 test('activation does not clear caches belonging to other projects',async ()=>{
  const h=boot();await h.caches.open('another-app');await h.caches.open('moneytracker-shell-old');await h.caches.open('moneytracker-shell-recent');await h.install();await h.activate();a.deepEqual(h.removed,['moneytracker-shell-old']);
 });

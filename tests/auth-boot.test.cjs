@@ -35,10 +35,8 @@ test('both built entry paths and Firebase nested ES modules resolve same-origin 
     assert.ok(!src.includes('https://www.gstatic.com/firebasejs/10.7.1/'));
     for(const name of ['app','auth']) assert.ok(src.includes(path+'vendor/firebase/10.7.1/firebase-'+name+'.js'));
   }
-  const sw=fs.readFileSync('_site/sw.js','utf8');
   for(const name of ['app','auth','firestore']){
     const path='js/vendor/firebase/10.7.1/firebase-'+name+'.js';
-    assert.ok(sw.includes('./'+path));
     const sdk=fs.readFileSync('_site/'+path,'utf8');
     assert.ok(!sdk.includes('https://www.gstatic.com/firebasejs/10.7.1/'));
     if(name!=='app') assert.match(sdk,/from["']\.\/firebase-app\.js["']/);
