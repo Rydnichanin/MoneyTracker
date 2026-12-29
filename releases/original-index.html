@@ -2405,7 +2405,7 @@
     for (const entry of customAddrs) {
       const ea = (entry.addr || '').toLowerCase();
       if (!ea) continue;
-      if (a === ea || a.includes(ea) || ea.includes(a)) {
+      if (a === ea.trim()) {
         const type = typeLabel[entry.type] || entry.type;
         let amount;
         if (entry.type === 'under') amount = prices.under;
