@@ -46,14 +46,15 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInWithCredential } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
-    const app = initializeApp({
-      apiKey: "AIzaSyBYvSsrzjgkrBwhaBAt0KlCGrAtzgOPYx8",
-      authDomain: "moneytracker-5335b.firebaseapp.com",
-      projectId: "moneytracker-5335b",
-      storageBucket: "moneytracker-5335b.firebasestorage.app",
-      messagingSenderId: "440589448883",
-      appId: "1:440589448883:web:5ad507b270fa414731a2c6"
-    });
+    const firebaseConfig = {
+  apiKey: "AIzaSyCuKo6qrPr0k_5njmA7W7g7auYMUSaFTHQ",
+  authDomain: "moneytracker-test-e5ed3.firebaseapp.com",
+  projectId: "moneytracker-test-e5ed3",
+  storageBucket: "moneytracker-test-e5ed3.firebasestorage.app",
+  messagingSenderId: "460631711357",
+  appId: "1:460631711357:web:aa91e08c441a066e441b14"
+};
+    const app = initializeApp(firebaseConfig);
 
     const auth = getAuth(app);
     const provider = new GoogleAuthProvider();
@@ -110,7 +111,7 @@
       } catch(e) {}
 
       // 3. Deep link обратно в APK
-      const deepLink = `moneytracker://auth?idToken=${encodeURIComponent(idToken)}&name=${name}&email=${email}`;
+      const deepLink = `moneytracker-test://auth?idToken=${encodeURIComponent(idToken)}&name=${name}&email=${email}`;
       if (appLink) {
         appLink.href = deepLink;
         appLink.style.display = "inline-block";
