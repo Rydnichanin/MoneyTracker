@@ -430,14 +430,15 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInWithCredential, signOut, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
-    const app = initializeApp({
-      apiKey: "AIzaSyBYvSsrzjgkrBwhaBAt0KlCGrAtzgOPYx8",
-      authDomain: "moneytracker-5335b.firebaseapp.com",
-      projectId: "moneytracker-5335b",
-      storageBucket: "moneytracker-5335b.firebasestorage.app",
-      messagingSenderId: "440589448883",
-      appId: "1:440589448883:web:5ad507b270fa414731a2c6"
-    });
+    const firebaseConfig = {
+  apiKey: "AIzaSyCuKo6qrPr0k_5njmA7W7g7auYMUSaFTHQ",
+  authDomain: "moneytracker-test-e5ed3.firebaseapp.com",
+  projectId: "moneytracker-test-e5ed3",
+  storageBucket: "moneytracker-test-e5ed3.firebasestorage.app",
+  messagingSenderId: "460631711357",
+  appId: "1:460631711357:web:aa91e08c441a066e441b14"
+};
+    const app = initializeApp(firebaseConfig);
 
     // Firestore без встроенного офлайн-кэша Firestore (persistentLocalCache +
     // persistentMultipleTabManager убраны: в некоторых мобильных браузерах/WebView
@@ -612,8 +613,8 @@
         'auth/user-disabled': 'Учётная запись отключена',
         'auth/too-many-requests': 'Слишком много попыток. Подождите 1–2 минуты или восстановите пароль',
         'auth/network-request-failed': 'Ошибка сети. Проверьте подключение к интернету',
-        'auth/internal-error': 'Внутренняя ошибка Google Auth. Убедитесь, что в Firebase Console в Authentication -> Settings добавлен авторизованный домен: rydnichanin.github.io, а в провайдере Google выбран Project support email.',
-        'auth/unauthorized-domain': 'Домен rydnichanin.github.io не добавлен в список авторизованных доменов в Firebase Console -> Authentication -> Settings -> Authorized domains.',
+        'auth/internal-error': 'Внутренняя ошибка Google Auth. Убедитесь, что в Firebase Console в Authentication -> Settings добавлен авторизованный домен: moneytracker-test-e5ed3.web.app, а в провайдере Google выбран Project support email.',
+        'auth/unauthorized-domain': 'Домен moneytracker-test-e5ed3.web.app не добавлен в список авторизованных доменов в Firebase Console -> Authentication -> Settings -> Authorized domains.',
         'auth/popup-blocked': 'Всплывающее окно заблокировано браузером',
         'auth/popup-closed-by-user': 'Окно авторизации было закрыто',
         'auth/cancelled-popup-request': 'Запрос авторизации отменён',
@@ -725,7 +726,7 @@
       // 1. Если запущено внутри APK и доступен мост openBrowser:
       if (window.AndroidBridge && typeof window.AndroidBridge.openBrowser === 'function') {
         try {
-          window.AndroidBridge.openBrowser("https://rydnichanin.github.io/MoneyTracker/auth.html?source=android-app");
+          window.AndroidBridge.openBrowser("https://moneytracker-test-e5ed3.web.app/auth.html?source=android-app");
           setTimeout(() => { if (googleBtn) { googleBtn.disabled = false; googleBtn.style.opacity = '1'; } }, 2000);
           return;
         } catch(e) {
